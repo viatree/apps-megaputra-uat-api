@@ -1,0 +1,20 @@
+# Node/Build
+node_modules/
+dist/
+build/
+coverage/
+*.log
+npm-debug.log*
+yarn-*.log
+pnpm-*.log
+
+# Env & secrets
+.env
+.env.*
+!.env.example
+
+# OS/Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
