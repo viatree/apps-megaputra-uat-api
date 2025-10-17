@@ -1,29 +1,42 @@
 const fs = require('fs');
 const path = require('path');
 const mime = require('mime-types');
-
 const { WorkOrderDraft, WorkOrder, WorkOrderAttachment } = require('../models');
 
-const UPLOAD_ROOT = path.join(__dirname, '..', 'uploads');
+const UPLOAD_ROOT = path.resolve(process.cwd(), process.env.UPLOAD_DIR || 'uploads');
 const DRAFT_DIR = path.join(UPLOAD_ROOT, 'drafts');
 const WO_DIR = path.join(UPLOAD_ROOT, 'workorders');
 
-function safeBase(name) {
-  return path.basename(String(name || ''));
+function ensureDir(p) { fs.mkdirSync(p, { recursive: true }); return p; }
+function safeBase(name) { return path.basename(String(name || '')); }
+
+async function resolveTarget(draftId) {
+  const row = await WorkOrderDraft.findByPk(draftId, { attributes: ['id', 'work_order_id'] }).catch(() => null);
+  if (row && row.work_order_id) {
+    return { type: 'wo', dir: path.join(WO_DIR, String(row.work_order_id)), woId: String(row.work_order_id), draftId: String(draftId) };
+  }
+  return { type: 'draft', dir: path.join(DRAFT_DIR, String(draftId)), draftId: String(draftId) };
 }
 
-function attachmentsFor(draftId) {
-  const dir = path.join(DRAFT_DIR, String(draftId));
-  if (!fs.existsSync(dir)) return [];
-  const list = fs.readdirSync(dir, { withFileTypes: true })
-    .filter((d) => d.isFile())
-    .map((d) => d.name);
+async function attachmentsFor(draftId) {
+  const tgt = await resolveTarget(draftId);
+  let names = [];
+  try {
+    names = fs.readdirSync(tgt.dir, { withFileTypes: true })
+      .filter((d) => d.isFile())
+      .map((d) => d.name);
+  } catch {}
+  const base =
+    tgt.type === 'wo'
+      ? `/uploads/workorders/${encodeURIComponent(tgt.woId)}`
+      : `/uploads/drafts/${encodeURIComponent(tgt.draftId)}`;
 
-  return list.map((name) => ({
+  return names.map((name) => ({
     id: name,
     file_name: name,
-    file_path: `/uploads/drafts/${encodeURIComponent(draftId)}/${encodeURIComponent(name)}`,
+    file_path: `${base}/${encodeURIComponent(name)}`,
     mime_type: mime.lookup(name) || null,
+    scope: tgt.type,
   }));
 }
 
@@ -32,7 +45,7 @@ exports.upsertDraft = async (req, res) => {
     const userId = req.user?.id;
     if (!userId) return res.status(401).json({ error: 'Unauthorized' });
 
-    let { id, work_order_id = null, data } = req.body;
+    let { id, work_order_id = null, data } = req.body || {};
     if (!data) return res.status(400).json({ error: 'data is required' });
     if (!id) id = `draft_${Date.now()}`;
 
@@ -44,7 +57,7 @@ exports.upsertDraft = async (req, res) => {
       data: saved.data,
       created_at: saved.createdAt,
       updated_at: saved.updatedAt,
-      attachments: attachmentsFor(id),
+      attachments: await attachmentsFor(id),
     });
   } catch (e) {
     console.error('DRAFT_UPSERT_ERR', e);
@@ -63,7 +76,7 @@ exports.getDraft = async (req, res) => {
       data: row.data,
       created_at: row.createdAt,
       updated_at: row.updatedAt,
-      attachments: attachmentsFor(row.id),
+      attachments: await attachmentsFor(row.id),
     });
   } catch (e) {
     console.error('DRAFT_GET_ERR', e);
@@ -103,7 +116,7 @@ exports.deleteDraft = async (req, res) => {
 
 exports.uploadDraftFiles = async (req, res) => {
   try {
-    res.status(201).json({ attachments: attachmentsFor(req.params.id) });
+    res.status(201).json({ attachments: await attachmentsFor(req.params.id) });
   } catch (e) {
     console.error('DRAFT_UPLOAD_ERR', e);
     res.status(500).json({ error: 'Internal error' });
@@ -116,10 +129,11 @@ exports.deleteDraftAttachment = async (req, res) => {
     const name = safeBase(req.params.name);
     if (!name) return res.status(400).json({ error: 'invalid name' });
 
-    const abs = path.join(DRAFT_DIR, draftId, name);
+    const tgt = await resolveTarget(draftId);
+    const abs = path.join(tgt.dir, name);
     try { if (fs.existsSync(abs)) fs.unlinkSync(abs); } catch {}
 
-    return res.json({ ok: true, attachments: attachmentsFor(draftId) });
+    return res.json({ ok: true, attachments: await attachmentsFor(draftId) });
   } catch (e) {
     console.error('DRAFT_DELETE_FILE_ERR', e);
     res.status(500).json({ error: 'Internal error' });
@@ -134,24 +148,25 @@ exports.promoteDraft = async (req, res) => {
     const wo = await WorkOrder.findByPk(woId);
     if (!wo) return res.status(404).json({ error: 'WO not found' });
 
-    const srcDir = path.join(DRAFT_DIR, draftId);
-    if (!fs.existsSync(srcDir)) return res.json({ ok: true, attachments: [] });
-
+    const src = await resolveTarget(draftId);
     const dstDir = path.join(WO_DIR, woId);
-    try { fs.mkdirSync(dstDir, { recursive: true }); } catch {}
+    ensureDir(dstDir);
 
-    const names = fs.readdirSync(srcDir, { withFileTypes: true })
-      .filter((d) => d.isFile())
-      .map((d) => d.name);
+    let names = [];
+    try {
+      names = fs.readdirSync(src.dir, { withFileTypes: true })
+        .filter((d) => d.isFile()).map((d) => d.name);
+    } catch {}
 
     const created = [];
     for (const name of names) {
-      const src = path.join(srcDir, name);
-      const dst = path.join(dstDir, name);
-
-      fs.copyFileSync(src, dst);
-      try { fs.unlinkSync(src); } catch {}
-
+      const from = path.join(src.dir, name);
+      const to = path.join(dstDir, name);
+      if (src.type === 'wo' && src.woId === woId) {
+      } else {
+        try { fs.copyFileSync(from, to); } catch {}
+        try { if (src.type === 'draft') fs.unlinkSync(from); } catch {}
+      }
       const mtype = mime.lookup(name) || null;
       const row = await WorkOrderAttachment.create({
         work_order_id: wo.id,
@@ -163,10 +178,12 @@ exports.promoteDraft = async (req, res) => {
       created.push(row);
     }
 
-    try {
-      const rest = fs.readdirSync(srcDir);
-      if (!rest.length) fs.rmSync(srcDir, { recursive: true, force: true });
-    } catch {}
+    if (src.type === 'draft') {
+      try {
+        const rest = fs.readdirSync(src.dir);
+        if (!rest.length) fs.rmSync(src.dir, { recursive: true, force: true });
+      } catch {}
+    }
 
     return res.json({ ok: true, attachments: created });
   } catch (e) {

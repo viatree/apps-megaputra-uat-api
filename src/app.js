@@ -24,19 +24,29 @@ const { APP_BASE_URL, CORS_ORIGINS } = process.env;
 if (!APP_BASE_URL && !CORS_ORIGINS) {
   throw new Error('APP_BASE_URL atau CORS_ORIGINS harus di-set di .env');
 }
-const ORIGINS = (CORS_ORIGINS
-  ? CORS_ORIGINS.split(',').map(s => s.trim()).filter(Boolean)
-  : [new URL(APP_BASE_URL).origin] 
-);
+const ORIGINS = (CORS_ORIGINS ? CORS_ORIGINS.split(',').map(s => s.trim()).filter(Boolean) : [new URL(APP_BASE_URL).origin]);
+const ALLOWED_HEADERS = ['Content-Type','Authorization','X-Device-Id'];
 
 const corsOptions = {
   origin: ORIGINS,
   methods: ['GET','POST','PUT','PATCH','DELETE','OPTIONS'],
-  allowedHeaders: ['Content-Type','Authorization'],
-  credentials: true,
+  allowedHeaders: ALLOWED_HEADERS,
+  credentials: false,
+  optionsSuccessStatus: 204,
 };
+
 app.use(cors(corsOptions));
 app.options('*', cors(corsOptions));
+app.use((req, res, next) => {
+  const o = req.headers.origin;
+  res.setHeader('Vary', 'Origin');
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', ALLOWED_HEADERS.join(', '));
+  if (o && ORIGINS.includes(o)) res.setHeader('Access-Control-Allow-Origin', o);
+  else res.setHeader('Access-Control-Allow-Origin', ORIGINS[0]);
+  if (req.method === 'OPTIONS') return res.sendStatus(204);
+  next();
+});
 
 app.use(express.json({ limit: '25mb' }));
 app.use(express.urlencoded({ extended: true }));

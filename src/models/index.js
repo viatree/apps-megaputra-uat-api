@@ -1,35 +1,49 @@
 const { Sequelize, DataTypes } = require('sequelize');
 
 const {
-  DB_HOST='127.0.0.1', DB_PORT='3306', DB_NAME='mpwo-uat', DB_USER='root', DB_PASS='', NODE_ENV='development'
+  DB_HOST = '127.0.0.1',
+  DB_PORT = '3306',
+  DB_NAME = 'mpwo-uat',
+  DB_USER = 'root',
+  DB_PASS = '',
+  NODE_ENV = 'development',
 } = process.env;
 
 const sequelize = new Sequelize(DB_NAME, DB_USER, DB_PASS, {
-  host: DB_HOST, port: DB_PORT, dialect: 'mysql', logging: NODE_ENV==='development' ? false : false,
-  define: { underscored: true }
+  host: DB_HOST,
+  port: DB_PORT,
+  dialect: 'mysql',
+  logging: NODE_ENV === 'development' ? false : false,
+  define: { underscored: true },
+  timezone: '+07:00',
+  dialectOptions: { timezone: '+07:00' },
 });
 
-const Role      = require('./role')(sequelize);
-const Division  = require('./division')(sequelize);
-const Position  = require('./position')(sequelize);
-const EmploymentStatus = require('./employmentStatus')(sequelize, Sequelize.DataTypes);
-const User      = require('./user')(sequelize);
-const Technician = require('./technician')(sequelize);            
-const WorkOrder           = require('./workorder')(sequelize);
-const WorkOrderStatus     = require('./woStatus')(sequelize);
-const WorkOrderPriority   = require('./woPriority')(sequelize);
-const WorkOrderCategory   = require('./woCategory')(sequelize);
-const WorkOrderComment    = require('./workorderComment')(sequelize);
-const WorkOrderAttachment = require('./workorderAttachment')(sequelize, DataTypes);
-const WorkOrderHistory    = require('./workorderHistory')(sequelize);
-const WorkOrderDraft      = require('./workorderDraft')(sequelize, Sequelize.DataTypes);
+(async () => {
+  try { await sequelize.query("SET time_zone = '+07:00'"); } catch {}
+})();
 
-const Patrol           = require('./patrol')(sequelize);
-const PatrolStatus     = require('./patrolStatus')(sequelize);
-const PatrolCategory   = require('./patrolCategory')(sequelize);
-const PatrolAttachment = require('./patrolAttachment')(sequelize);
-const PatrolComment    = require('./patrolComment')(sequelize);
-const PatrolHistory    = require('./patrolHistory')(sequelize);
+const Role                 = require('./role')(sequelize);
+const Division             = require('./division')(sequelize);
+const Position             = require('./position')(sequelize);
+const EmploymentStatus     = require('./employmentStatus')(sequelize, Sequelize.DataTypes);
+const User                 = require('./user')(sequelize);
+const Technician           = require('./technician')(sequelize);
+const WorkOrder            = require('./workorder')(sequelize);
+const WorkOrderStatus      = require('./woStatus')(sequelize);
+const WorkOrderPriority    = require('./woPriority')(sequelize);
+const WorkOrderCategory    = require('./woCategory')(sequelize);
+const WorkOrderComment     = require('./workorderComment')(sequelize);
+const WorkOrderAttachment  = require('./workorderAttachment')(sequelize, DataTypes);
+const WorkOrderHistory     = require('./workorderHistory')(sequelize);
+const WorkOrderDraft       = require('./workorderDraft')(sequelize, Sequelize.DataTypes);
+const Patrol               = require('./patrol')(sequelize);
+const PatrolStatus         = require('./patrolStatus')(sequelize);
+const PatrolCategory       = require('./patrolCategory')(sequelize);
+const PatrolAttachment     = require('./patrolAttachment')(sequelize);
+const PatrolComment        = require('./patrolComment')(sequelize);
+const PatrolHistory        = require('./patrolHistory')(sequelize);
+const Session              = require('./session')(sequelize, DataTypes);
 
 User.belongsTo(Role,     { foreignKey: 'role_id',     as: 'Role' });
 User.belongsTo(Division, { foreignKey: 'division_id', as: 'Division' });
@@ -59,10 +73,13 @@ Patrol.hasMany(PatrolAttachment, { foreignKey: 'patrol_id' });
 Patrol.hasMany(PatrolComment, { foreignKey: 'patrol_id' });
 Patrol.hasMany(PatrolHistory, { foreignKey: 'patrol_id' });
 
+Session.belongsTo(User, { foreignKey: 'user_id' });
+
 module.exports = {
   sequelize,
-  Role, Division, Position, EmploymentStatus, User, Technician,      
+  Role, Division, Position, EmploymentStatus, User, Technician,
   WorkOrder, WorkOrderStatus, WorkOrderPriority, WorkOrderCategory,
   WorkOrderComment, WorkOrderAttachment, WorkOrderHistory, WorkOrderDraft,
-  Patrol, PatrolStatus, PatrolCategory, PatrolAttachment, PatrolComment, PatrolHistory
+  Patrol, PatrolStatus, PatrolCategory, PatrolAttachment, PatrolComment, PatrolHistory,
+  Session,
 };

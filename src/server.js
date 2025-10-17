@@ -15,7 +15,7 @@ const { sequelize } = db;
     await sequelize.authenticate();
     console.log('DB connected');
 
-    const PORT = process.env.PORT || 4000;
+    const PORT = process.env.PORT || 2604;
     app.listen(PORT, () => {
       console.log(`API :${PORT}`);
     });

@@ -1,4 +1,4 @@
-const { Op, fn, col, where: sqlWhere, literal } = require('sequelize');
+const { Op, fn, col, literal } = require('sequelize');
 const crypto = require('crypto');
 const dayjs = require('dayjs');
 const {
@@ -8,6 +8,7 @@ const {
 } = require('../models');
 const { toPublicPath } = require('../utils/upload');
 const { notifyWorkOrder } = require('../utils/notifyWorkOrder');
+
 const clampInt = (val, def, min, max) => {
   const n = parseInt(val, 10);
   const v = Number.isFinite(n) ? n : def;
@@ -16,9 +17,7 @@ const clampInt = (val, def, min, max) => {
 
 async function statusId(code) {
   if (!code) return null;
-  const r = await WorkOrderStatus.findOne({
-    where: { code: String(code).toUpperCase() },
-  }).catch(() => null);
+  const r = await WorkOrderStatus.findOne({ where: { code: String(code).toUpperCase() } }).catch(() => null);
   return r?.id || null;
 }
 
@@ -32,15 +31,11 @@ async function resolvePriority({ priority_id, priority_code, priority_name }) {
     if (row?.id) return row.id;
   }
   if (priority_code) {
-    const row = await WorkOrderPriority.findOne({
-      where: { code: String(priority_code).toUpperCase() },
-    }).catch(() => null);
+    const row = await WorkOrderPriority.findOne({ where: { code: String(priority_code).toUpperCase() } }).catch(() => null);
     if (row?.id) return row.id;
   }
   if (priority_name) {
-    const row = await WorkOrderPriority.findOne({
-      where: { name: String(priority_name) },
-    }).catch(() => null);
+    const row = await WorkOrderPriority.findOne({ where: { name: String(priority_name) } }).catch(() => null);
     if (row?.id) return row.id;
   }
   return null;
@@ -60,17 +55,12 @@ function scopeByRole(user) {
 
   if (['ADMINISTRATOR', 'ADMIN', 'SUPERADMIN', 'SUPER_ADMIN'].includes(role)) return {};
 
-  if (
-    ['ADMIN_DIVISI', 'ADMIN_DIVISION', 'DIVISION_ADMIN'].includes(role) &&
-    divisionId
-  ) {
+  if (['ADMIN_DIVISI', 'ADMIN_DIVISION', 'DIVISION_ADMIN'].includes(role) && divisionId) {
     const divId = Number(divisionId);
     return {
       [Op.or]: [
         { '$assignee.division_id$': divId },
-        literal(
-          `CAST(JSON_UNQUOTE(JSON_EXTRACT(\`WorkOrder\`.\`info_text\`, '$.assigned_division_id')) AS UNSIGNED) = ${divId}`
-        ),
+        literal(`CAST(JSON_UNQUOTE(JSON_EXTRACT(\`WorkOrder\`.\`info_text\`, '$.assigned_division_id')) AS UNSIGNED) = ${divId}`),
       ],
     };
   }
@@ -79,19 +69,13 @@ function scopeByRole(user) {
   return { requester_id: user.id };
 }
 
-function resolveWoPrefixByDivision(division_id) {
-  const id = Number(division_id);
-  const MAP = { 17: 'MP-F-MTC-002', 21: 'MP-F-GA-030', 22: 'MP-F-IT-006' };
-  return MAP[id] || 'MP-F-GA-030';
-}
+function resolveWoPrefix() { return 'MP-F-IT-005'; }
 
-async function generateNextWoNoForDivision(division_id, t) {
-  const basePrefix = resolveWoPrefixByDivision(division_id);
-  const prefix = `${basePrefix}/`;
+async function generateNextWoNo(t) {
+  const prefix = `${resolveWoPrefix()}/`;
   const last = await WorkOrder.findOne({
     where: { wo_no: { [Op.like]: `${prefix}%` } },
-    order: [['wo_no', 'DESC']],
-    transaction: t, lock: t?.LOCK?.UPDATE,
+    order: [['wo_no', 'DESC']], transaction: t, lock: t?.LOCK?.UPDATE,
   });
   let nextNum = 1;
   if (last?.wo_no) {
@@ -102,21 +86,26 @@ async function generateNextWoNoForDivision(division_id, t) {
   return `${prefix}${String(nextNum).padStart(4, '0')}`;
 }
 
+const HOLD_ACTIVE = { NONE: 0, ON: 1, PENDING: 2 };
+const now = () => new Date();
+
 async function countByStatus(whereScope) {
   const rows = await WorkOrder.findAll({
-    where: whereScope,
+    where: { ...whereScope, hold_active: { [Op.or]: [0, null] } },
     attributes: ['status_id', [fn('COUNT', col('WorkOrder.id')), 'cnt']],
     include: [{ model: WorkOrderStatus, as: 'status', attributes: ['code', 'state'] }],
     group: ['status_id', 'status.id'],
     order: [['status_id', 'ASC']],
   });
 
-  const out = { ON_PROCESS: 0, DONE: 0, REVISED: 0, CLOSED: 0 };
+  const out = { ON_PROCESS: 0, DONE: 0, REVISED: 0, CLOSED: 0, HOLD: 0 };
   rows.forEach((r) => {
     const code = String(r?.status?.code || '').toUpperCase();
     const n = Number(r.get('cnt') || 0);
     if (out[code] != null) out[code] = n;
   });
+
+  out.HOLD = await WorkOrder.count({ where: { ...whereScope, hold_active: { [Op.gt]: 0 } } });
   return out;
 }
 
@@ -124,19 +113,16 @@ module.exports = {
   summary: async (_req, res) => {
     try {
       const grouped = await countByStatus({});
-      const total = Object.values(grouped).reduce((a, b) => a + b, 0);
-
+      const total = grouped.ON_PROCESS + grouped.DONE + grouped.REVISED + grouped.CLOSED;
       const seven = dayjs().subtract(7, 'day').toDate();
-      const report7d = await WorkOrder.count({
-        where: { created_at: { [Op.gte]: seven } },
-      });
+      const report7d = await WorkOrder.count({ where: { created_at: { [Op.gte]: seven } } });
 
       return res.json({
-        total,
-        open: total - (grouped.CLOSED || 0),
+        total, open: total - (grouped.CLOSED || 0),
         in_progress: grouped.ON_PROCESS || 0,
         revised: grouped.REVISED || 0,
         closed: grouped.CLOSED || 0,
+        hold: grouped.HOLD || 0,
         report: report7d || 0,
       });
     } catch (e) {
@@ -152,41 +138,44 @@ module.exports = {
       const pageSize = clampInt(req.query.pageSize, 20, 1, 100);
 
       const where = { ...scopeByRole(req.user) };
-
       if (assignedTo) where.assigned_to_id = assignedTo;
       if (divisionId) where.division_id = divisionId;
       if (q) {
         where[Op.or] = [
-          { title:  { [Op.like]: `%${q}%` } },
-          { wo_no:  { [Op.like]: `%${q}%` } },
+          { title: { [Op.like]: `%${q}%` } },
+          { wo_no: { [Op.like]: `%${q}%` } },
           { location: { [Op.like]: `%${q}%` } },
         ];
       }
-      if (status) {
-        const sid = await statusId(status);
-        if (sid) where.status_id = sid;
-      }
 
-      const limit = pageSize;
-      const offset = (page - 1) * limit;
+      if (status && String(status).toUpperCase() === 'HOLD') {
+        where.hold_active = { [Op.gt]: 0 };
+      } else {
+        where.hold_active = { [Op.or]: [0, null] };
+        if (status) {
+          const sid = await statusId(status);
+          if (sid) where.status_id = sid;
+        }
+      }
 
       const { rows, count } = await WorkOrder.findAndCountAll({
         where,
         include: [
           { model: User, as: 'requester',
-            attributes: ['id', 'full_name', 'email', 'division_id'],
+            attributes: ['id','full_name','email','division_id'],
             include: [{ model: Division, as: 'Division', attributes: ['id','name'] }] },
-          { model: User, as: 'assignee',  attributes: ['id', 'full_name', 'email', 'division_id'] },
-          { model: Division, attributes: ['id', 'name'] },
-          { model: WorkOrderStatus, as: 'status', attributes: ['id', 'code', 'name', 'state'] },
-          { model: WorkOrderPriority, as: 'priority', attributes: ['id', 'code', 'name'] },
-          { model: WorkOrderCategory, as: 'category', attributes: ['id', 'name'] },
+          { model: User, as: 'assignee', attributes: ['id','full_name','email','division_id'] },
+          { model: Division, attributes: ['id','name'] },
+          { model: WorkOrderStatus, as: 'status', attributes: ['id','code','name','state'] },
+          { model: WorkOrderPriority, as: 'priority', attributes: ['id','code','name'] },
+          { model: WorkOrderCategory, as: 'category', attributes: ['id','name'] },
         ],
-        order: [['created_at', 'DESC']],
-        limit, offset,
+        order: [['created_at','DESC']],
+        limit: pageSize,
+        offset: (page - 1) * pageSize,
       });
 
-      return res.json({ rows, count, page, pageSize: limit });
+      return res.json({ rows, count, page, pageSize });
     } catch (e) {
       console.error('WO_LIST_ERR', e);
       return res.status(500).json({ error: 'Internal error' });
@@ -198,26 +187,15 @@ module.exports = {
       const wo = await WorkOrder.findByPk(req.params.id, {
         include: [
           { model: User, as: 'requester',
-            attributes: ['id', 'full_name', 'email', 'division_id'],
+            attributes: ['id','full_name','email','division_id'],
             include: [{ model: Division, as: 'Division', attributes: ['id','name'] }] },
-          { model: User, as: 'assignee', attributes: ['id', 'full_name', 'email', 'division_id'] },
-          { model: Division, attributes: ['id', 'name'] },
-          { model: WorkOrderStatus, as: 'status', attributes: ['id', 'code', 'name'] },
-          { association: WorkOrder.associations.priority, attributes: ['id', 'code', 'name'] },
-          { model: WorkOrderCategory, as: 'category', attributes: ['id', 'name'] },
-          {
-            model: WorkOrderAttachment,
-            attributes: ['id', 'file_name', 'file_path', 'mime_type', 'created_at'],
-            separate: true,
-            order: [['created_at', 'DESC']],
-          },
-          {
-            model: WorkOrderHistory,
-            attributes: ['id', 'event_type', 'message', 'acted_by', 'created_at'],
-            include: [{ model: User, as: 'actor', attributes: ['id', 'full_name'] }],
-            separate: true,
-            order: [['created_at', 'DESC']],
-          },
+          { model: User, as: 'assignee', attributes: ['id','full_name','email','division_id'] },
+          { model: Division, attributes: ['id','name'] },
+          { model: WorkOrderStatus, as: 'status', attributes: ['id','code','name'] },
+          { association: WorkOrder.associations.priority, attributes: ['id','code','name'] },
+          { model: WorkOrderCategory, as: 'category', attributes: ['id','name'] },
+          { model: WorkOrderAttachment, attributes: ['id','file_name','file_path','mime_type','created_at'], separate:true, order:[['created_at','DESC']] },
+          { model: WorkOrderHistory, attributes: ['id','event_type','message','acted_by','created_at'], include:[{ model: User, as: 'actor', attributes: ['id','full_name'] }], separate:true, order:[['created_at','DESC']] },
         ],
       });
       if (!wo) return res.status(404).json({ error: 'Not Found' });
@@ -231,21 +209,18 @@ module.exports = {
   recent: async (req, res) => {
     try {
       const limit = clampInt(req.query.limit, 5, 1, 50);
-
       const rows = await WorkOrder.findAll({
         include: [
-          { model: User, as: 'assignee', attributes: ['id','full_name','email','division_id'], required: false },
-          { model: Division, attributes: ['id','name'], required: false },
-          { model: WorkOrderStatus, as: 'status', attributes: ['code','name'], required: false },
-          { model: WorkOrderPriority, as: 'priority', attributes: ['id','code','name'], required: false },
+          { model: User, as: 'assignee', attributes: ['id','full_name','email','division_id'], required:false },
+          { model: Division, attributes: ['id','name'], required:false },
+          { model: WorkOrderStatus, as: 'status', attributes: ['code','name'], required:false },
+          { model: WorkOrderPriority, as: 'priority', attributes: ['id','code','name'], required:false },
         ],
-        order: [['created_at', 'DESC']],
-        limit,
+        order: [['created_at','DESC']], limit,
       });
 
-      const out = rows.map((r) => ({
-        id: r.id,
-        title: r.title,
+      return res.json(rows.map(r => ({
+        id: r.id, title: r.title,
         division: r.Division?.name || '',
         issue: r.background_text || '',
         priority: r.priority?.name || r.priority?.code || 'Medium',
@@ -253,9 +228,7 @@ module.exports = {
         assigneeId: r.assigned_to_id,
         assigneeDivId: r.assignee?.division_id ?? null,
         createdAt: r.created_at,
-      }));
-
-      return res.json(out);
+      })));
     } catch (e) {
       console.error('WO_RECENT_ERR', e);
       return res.json([]);
@@ -268,9 +241,7 @@ module.exports = {
         title, background_text, division_id,
         due_date = null, category_id = null, action,
         priority_id = null, priority_code = null, priority_name = null,
-        location = null, info_text = null,
-        machine_id = null,
-        notify = false,
+        location = null, info_text = null, machine_id = null, notify = false,
       } = req.body;
 
       if (!title || !background_text || !division_id) {
@@ -282,36 +253,23 @@ module.exports = {
       const finalPriorityId = await resolvePriority({ priority_id, priority_code, priority_name });
 
       const result = await sequelize.transaction(async (t) => {
-        const nextWoNo = await generateNextWoNoForDivision(division_id, t);
+        const nextWoNo = await generateNextWoNo(t);
+        const wo = await WorkOrder.create({
+          public_id: randPublicId(16),
+          wo_no: nextWoNo,
+          title, background_text, division_id,
+          info_text: (info_text && String(info_text).trim() !== '') ? info_text : null,
+          due_date, requester_id: req.user.id, status_id: stid,
+          priority_id: finalPriorityId, category_id, location,
+          machine_id: machine_id || null,
+        }, { transaction: t });
 
-        const wo = await WorkOrder.create(
-          {
-            public_id: randPublicId(16),
-            wo_no: nextWoNo,
-            title,
-            background_text,
-            division_id,
-            info_text: (info_text && String(info_text).trim() !== '') ? info_text : null,
-            due_date,
-            requester_id: req.user.id,
-            status_id: stid,
-            priority_id: finalPriorityId,
-            category_id,
-            location,
-            machine_id: machine_id || null,
-          },
-          { transaction: t }
-        );
-
-        await WorkOrderHistory.create(
-          {
-            work_order_id: wo.id,
-            event_type: statusCode === 'DRAFT' ? 'drafted' : 'submitted',
-            message: statusCode === 'DRAFT' ? 'Saved as draft' : 'Work Order Submitted',
-            acted_by: req.user.id,
-          },
-          { transaction: t }
-        );
+        await WorkOrderHistory.create({
+          work_order_id: wo.id,
+          event_type: statusCode === 'DRAFT' ? 'drafted' : 'submitted',
+          message: statusCode === 'DRAFT' ? 'Saved as draft' : 'Work Order Submitted',
+          acted_by: req.user.id,
+        }, { transaction: t });
 
         return wo;
       });
@@ -326,11 +284,8 @@ module.exports = {
               include: [{ model: Division, as: 'Division', attributes: ['id','name'] }] },
           ],
         });
-        await notifyWorkOrder(full, 'submitted').catch(e =>
-          console.warn('MAIL_ERR(create-submit):', e?.message)
-        );
+        await notifyWorkOrder(full, 'submitted').catch(e => console.warn('MAIL_ERR(create-submit):', e?.message));
       }
-
       return res.status(201).json(result);
     } catch (e) {
       console.error('WO_CREATE_ERR', e);
@@ -343,16 +298,11 @@ module.exports = {
       const {
         title, background_text, info_text, division_id, due_date, category_id,
         priority_id = undefined, priority_code = undefined, priority_name = undefined,
-        location = undefined,
-        machine_id = undefined,
-        notify = false,
+        location = undefined, machine_id = undefined, notify = false,
       } = req.body;
 
       const result = await sequelize.transaction(async (t) => {
-        const wo = await WorkOrder.findByPk(req.params.id, {
-          transaction: t,
-          lock: t.LOCK.UPDATE,
-        });
+        const wo = await WorkOrder.findByPk(req.params.id, { transaction: t, lock: t.LOCK.UPDATE });
         if (!wo) return null;
 
         const beforeDivId = Number(wo.division_id);
@@ -374,7 +324,7 @@ module.exports = {
         let didRenumber = false;
         if (division_id !== undefined && Number(division_id) !== beforeDivId) {
           wo.division_id = division_id;
-          const newWoNo = await generateNextWoNoForDivision(division_id, t);
+          const newWoNo = await generateNextWoNo(t);
           wo.wo_no = newWoNo;
           didRenumber = true;
         }
@@ -411,7 +361,6 @@ module.exports = {
         });
         await notifyWorkOrder(full, 'submitted').catch((e)=>console.warn('MAIL_ERR(update-submit):', e?.message));
       }
-
       return res.json(result);
     } catch (e) {
       console.error('WO_UPDATE_ERR', e);
@@ -498,10 +447,10 @@ module.exports = {
       await wo.save();
 
       const nice =
-        up === 'DONE'       ? 'Marked as Submitted' :
-        up === 'REVISED'    ? 'Sent to Revised' :
+        up === 'DONE' ? 'Marked as Submitted' :
+        up === 'REVISED' ? 'Sent to Revised' :
         up === 'ON_PROCESS' ? 'Resubmitted' :
-        up === 'CLOSED'     ? 'Closed' : `Status -> ${up}`;
+        up === 'CLOSED' ? 'Closed' : `Status -> ${up}`;
 
       await WorkOrderHistory.create({
         work_order_id: wo.id,
@@ -514,25 +463,15 @@ module.exports = {
 
       const text = String(req.body?.comment || '').trim();
       if (text) {
-        await WorkOrderComment.create({
-          work_order_id: wo.id,
-          commented_by: req.user.id,
-          comment_text: text,
-        });
-        await WorkOrderHistory.create({
-          work_order_id: wo.id,
-          event_type: 'comment',
-          message: text,
-          acted_by: req.user.id,
-        });
+        await WorkOrderComment.create({ work_order_id: wo.id, commented_by: req.user.id, comment_text: text });
+        await WorkOrderHistory.create({ work_order_id: wo.id, event_type: 'comment', message: text, acted_by: req.user.id });
       }
 
       const full = await WorkOrder.findByPk(wo.id, {
         include: [
           { model: Division, attributes: ['id','name'] },
           { association: WorkOrder.associations.priority, attributes: ['id','code','name'] },
-          { model: User, as: 'requester',
-            attributes: ['id','full_name','email','division_id'],
+          { model: User, as: 'requester', attributes: ['id','full_name','email','division_id'],
             include: [{ model: Division, as: 'Division', attributes: ['id','name'] }] },
           { model: User, as: 'assignee',  attributes: ['id','full_name','email'] },
           { model: WorkOrderStatus, as: 'status', attributes: ['id','code','name'] },
@@ -540,15 +479,84 @@ module.exports = {
       });
 
       const actionMap = { DONE: 'status:DONE', REVISED: 'status:REVISED', ON_PROCESS: 'status:RESUBMIT', CLOSED: 'status:CLOSED' };
-      const actionStr = actionMap[up] || `status:${up}`;
-
-      notifyWorkOrder(full, actionStr).catch(e =>
-        console.warn('MAIL_ERR(changeStatus):', e?.message || e)
-      );
-
+      notifyWorkOrder(full, actionMap[up] || `status:${up}`).catch(e => console.warn('MAIL_ERR(changeStatus):', e?.message || e));
       return res.json(wo);
     } catch (e) {
       console.error('WO_STATUS_ERR', e);
+      return res.status(500).json({ error: 'Internal error' });
+    }
+  },
+
+  holdAction: async (req, res) => {
+    try {
+      const { action, reason_code = null, eta_at = null, note = null, comment = null } = req.body || {};
+      const act = String(action || '').toLowerCase(); 
+      if (!['request','approve','reject','release'].includes(act)) {
+        return res.status(400).json({ error: 'invalid action' });
+      }
+
+      const wo = await WorkOrder.findByPk(req.params.id);
+      if (!wo) return res.status(404).json({ error: 'Not Found' });
+
+      if (act === 'request') {
+        wo.hold_active = 2; 
+        wo.hold_reason_code = reason_code;
+        wo.hold_eta_at = eta_at ? new Date(eta_at) : null;
+        await wo.save();
+
+        await WorkOrderHistory.create({
+          work_order_id: wo.id, event_type: 'hold_request',
+          message: note || 'Hold requested', acted_by: req.user.id,
+        });
+        if (comment) {
+          await WorkOrderComment.create({ work_order_id: wo.id, commented_by: req.user.id, comment_text: comment });
+          await WorkOrderHistory.create({ work_order_id: wo.id, event_type: 'comment', message: comment, acted_by: req.user.id });
+        }
+        return res.json({ ok: true, state: 'PENDING' });
+      }
+
+      if (act === 'approve') {
+        wo.hold_active = 1;
+        wo.hold_started_at = new Date();
+        await wo.save();
+
+        await WorkOrderHistory.create({
+          work_order_id: wo.id, event_type: 'hold_approved',
+          message: note || 'Hold approved', acted_by: req.user.id,
+        });
+        return res.json({ ok: true, state: 'ON' });
+      }
+
+      if (act === 'reject') {
+        wo.hold_total_seconds = Number(wo.hold_total_seconds || 0);
+        wo.hold_active = 0;
+        wo.hold_reason_code = null;
+        wo.hold_eta_at = null;
+        wo.hold_started_at = null;
+        await wo.save();
+
+        await WorkOrderHistory.create({
+          work_order_id: wo.id, event_type: 'hold_rejected',
+          message: note || 'Hold rejected', acted_by: req.user.id,
+        });
+        return res.json({ ok: true, state: 'NONE' });
+      }
+
+      
+      const started = wo.hold_started_at ? new Date(wo.hold_started_at) : null;
+      const add = started ? Math.max(0, Math.floor((Date.now() - started.getTime()) / 1000)) : 0;
+      wo.hold_total_seconds = Number(wo.hold_total_seconds || 0) + add;
+      wo.hold_active = 0;
+      wo.hold_started_at = null;
+      await wo.save();
+
+      await WorkOrderHistory.create({
+        work_order_id: wo.id, event_type: 'hold_released',
+        message: note || 'Hold released', acted_by: req.user.id,
+      });
+      return res.json({ ok: true, state: 'NONE', added_seconds: add });
+    } catch (e) {
+      console.error('WO_HOLD_ERR', e);
       return res.status(500).json({ error: 'Internal error' });
     }
   },
@@ -610,10 +618,8 @@ module.exports = {
       }
       await att.destroy();
       await WorkOrderHistory.create({
-        work_order_id: id,
-        event_type: 'attachment_delete',
-        message: `Attachment "${att.file_name}" removed`,
-        acted_by: req.user.id,
+        work_order_id: id, event_type: 'attachment_delete',
+        message: `Attachment "${att.file_name}" removed`, acted_by: req.user.id,
       }).catch(() => {});
       return res.json({ ok: true });
     } catch (e) {
