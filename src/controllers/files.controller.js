@@ -1,7 +1,16 @@
+'use strict';
+
 const fs = require('fs');
 const path = require('path');
 const mime = require('mime-types');
-const { activeRoot } = require('../lib/nas');
+
+const NAS_ROOT = process.env.NAS_ROOT || '/mnt/nas/mp-apps';
+const NAS_FALLBACK = process.env.NAS_FALLBACK || '/var/tmp/mpapps-upload';
+
+function activeRoot() {
+  try { fs.accessSync(NAS_ROOT, fs.constants.R_OK); return NAS_ROOT; }
+  catch { return NAS_FALLBACK; }
+}
 
 exports.streamByRel = async (req, res) => {
   try {

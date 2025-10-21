@@ -10,6 +10,7 @@ const {
   WorkOrderAttachment,
 } = require('../models');
 
+
 const NAS_ROOT = process.env.NAS_ROOT || '/mnt/nas/mp-apps';
 const NAS_FALLBACK = process.env.NAS_FALLBACK || '/var/tmp/mpapps-upload';
 
@@ -18,8 +19,8 @@ function getActiveRootSync() {
   catch { return NAS_FALLBACK; }
 }
 
-function draftBaseDir(draftId)     { return path.join(getActiveRootSync(), 'Drafts',     String(draftId)); }
-function workorderBaseDir(woId)    { return path.join(getActiveRootSync(), 'Workorder',  String(woId));   }
+function draftBaseDir(draftId)  { return path.join(getActiveRootSync(), 'Drafts',    String(draftId)); }
+function workorderBaseDir(woId) { return path.join(getActiveRootSync(), 'Workorder', String(woId)); }
 
 function ensureDirSync(p) { fs.mkdirSync(p, { recursive: true }); return p; }
 function safeBase(name)   { return path.basename(String(name || '')); }
@@ -42,7 +43,7 @@ function fileInfoFromAbs(absFull, scope) {
   return {
     id: name,
     file_name: name,
-    file_path: toApiUrl(rel),      
+    file_path: toApiUrl(rel), 
     mime_type: mime.lookup(name) || null,
     scope,
   };
@@ -65,10 +66,9 @@ async function attachmentsFor(draftId) {
       .filter((d) => d.isFile())
       .map((d) => path.join(tgt.dir, d.name))
       .map((abs) => fileInfoFromAbs(abs, tgt.type));
-  } catch { }
+  } catch {  }
   return entries;
 }
-
 
 exports.upsertDraft = async (req, res) => {
   try {
@@ -144,20 +144,32 @@ exports.deleteDraft = async (req, res) => {
   }
 };
 
+function collectFiles(req) {
+  if (Array.isArray(req.files)) return req.files;
+  if (req.files && typeof req.files === 'object') {
+    return Object.values(req.files).flat().filter(Boolean);
+  }
+  return [];
+}
+
+
 exports.uploadDraftFiles = async (req, res) => {
   try {
     const draftId = String(req.params.id);
     const tgt = await resolveTarget(draftId);
-
     ensureDirSync(tgt.dir);
 
-    const moved = [];
-    const files = Array.isArray(req.files) ? req.files : [];
+    const files = collectFiles(req);
+    if (files.length === 0) {
+      console.warn('UPLOAD: req.files kosong. Pastikan field bernama files|file|attachments|attachments[]');
+      return res.status(400).json({ error: 'No files uploaded. Use fields: files|file|attachments|attachments[]' });
+    }
+
     for (const f of files) {
       try {
         const orig = f.path; 
-        const ext = (path.extname(f.originalname || '') || '').toLowerCase();
-        const safe = sanitizeName(f.originalname || 'file') || ('file' + ext);
+        const ext  = (path.extname(f.originalname || '') || '').toLowerCase();
+        const safe = sanitizeName(f.originalname || `file${ext}`);
         const name = `${Date.now()}_${safe}`;
         const dest = path.join(tgt.dir, name);
 
@@ -165,8 +177,6 @@ exports.uploadDraftFiles = async (req, res) => {
           await fsp.copyFile(orig, dest);
           await fsp.unlink(orig).catch(() => {});
         });
-
-        moved.push(fileInfoFromAbs(dest, tgt.type));
       } catch (err) {
         console.warn('UPLOAD_MOVE_WARN', err);
       }
@@ -196,6 +206,7 @@ exports.deleteDraftAttachment = async (req, res) => {
   }
 };
 
+
 exports.promoteDraft = async (req, res) => {
   try {
     const draftId = String(req.params.id);
@@ -212,34 +223,30 @@ exports.promoteDraft = async (req, res) => {
     try {
       names = fs.readdirSync(srcDir, { withFileTypes: true })
         .filter((d) => d.isFile()).map((d) => d.name);
-    } catch { }
+    } catch {  }
 
     const created = [];
     for (const name of names) {
       const from = path.join(srcDir, name);
       const to   = path.join(dstDir, name);
 
-      try {
-        await fsp.rename(from, to);
-      } catch {
+      try { await fsp.rename(from, to); }
+      catch {
         try { await fsp.copyFile(from, to); await fsp.unlink(from).catch(()=>{}); } catch {}
       }
 
       const mtype = mime.lookup(name) || null;
-      const rel   = toRel(to); 
+      const rel   = toRel(to);
 
       const row = await WorkOrderAttachment.create({
         work_order_id: wo.id,
         file_name: name,
-        file_path: rel,               
+        file_path: rel,              
         mime_type: mtype,
         uploaded_by: req.user.id,
       });
 
-      created.push({
-        ...row.toJSON(),
-        url: toApiUrl(rel),
-      });
+      created.push({ ...row.toJSON(), url: toApiUrl(rel) });
     }
 
     try {
