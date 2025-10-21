@@ -38,6 +38,12 @@ async function ensureStatus(codeUpper) {
   return row?.id || null;
 }
 
+function collectFiles(req) {
+  if (Array.isArray(req.files)) return req.files;
+  if (req.files && typeof req.files === 'object') return Object.values(req.files).flat().filter(Boolean);
+  return [];
+}
+
 async function patrolStatusIdFromCode(input) {
   if (!input) return null;
   const lower = String(input).trim().toLowerCase();
@@ -483,36 +489,47 @@ async function changeStatus(req, res) {
 }
 
 async function uploadAttachments(req, res) {
-  try {
-    const actedBy = pickUserId(req);
-    if (!actedBy) return res.status(401).json({ error: 'Unauthorized' });
+ try {
+    const reportId = String(req.params.id);
+    const rpt = await PatrolReport.findByPk(reportId);
+    if (!rpt) return res.status(404).json({ error: 'Report not found' });
 
-    const pat = await Patrol.findByPk(req.params.id);
-    if (!pat) return res.status(404).json({ error: 'Not found' });
+    const incoming = collectFiles(req);
+    console.log('PATROL_UPLOAD_DEBUG', { reportId, filesCount: incoming.length });
 
-    const files = req.files || [];
-    if (!files.length) return res.status(400).json({ error: 'files required' });
+    if (incoming.length === 0) {
+      return res.status(400).json({ error: 'No files uploaded. Use multipart/form-data' });
+    }
 
-    const rows = await Promise.all(
-      files.map((f) =>
-        PatrolAttachment.create({
-          patrol_id: pat.id,
-          file_name: f.originalname,
-          file_path: toPublicPath(f.path),
-          mime_type: f.mimetype,
-          uploaded_by: actedBy,
-        }),
-      ),
-    );
+    const dstDir = ensureDir(patrolDir(reportId));
+    const created = [];
 
-    await PatrolHistory.create({
-      patrol_id: pat.id,
-      event_type: 'attachment_upload',
-      message: `${files.length} attachment(s) uploaded`,
-      acted_by: actedBy,
-    }).catch(() => {});
+    for (const f of incoming) {
+      const ext  = (path.extname(f.originalname || '') || '').toLowerCase();
+      const base = String(f.originalname || `file${ext}`).replace(/[^\w.\-]+/g,'_').slice(-180);
+      const name = `${Date.now()}_${base}`;
+      const to   = path.join(dstDir, name);
 
-    res.status(201).json(rows);
+      if (f.buffer)      await fsp.writeFile(to, f.buffer);
+      else if (f.path) { try { await fsp.rename(f.path, to); }
+                         catch { await fsp.copyFile(f.path, to); await fsp.unlink(f.path).catch(()=>{}); } }
+      else continue;
+
+      const rel   = toRel(to);
+      const mtype = mime.lookup(name) || null;
+
+      const row = await PatrolAttachment.create({
+        report_id: rpt.id,              // sesuaikan kolom foreign key
+        file_name: name,
+        file_path: rel,
+        mime_type: mtype,
+        uploaded_by: req.user.id,
+      });
+
+      created.push({ ...row.toJSON(), url: toApiUrl(rel) });
+    }
+
+    res.status(201).json({ ok: true, attachments: created });
   } catch (e) {
     console.error('PATROL_UPLOAD_ERR', e);
     res.status(500).json({ error: 'Internal error' });

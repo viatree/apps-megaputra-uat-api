@@ -71,6 +71,12 @@ function scopeByRole(user) {
 
 function resolveWoPrefix() { return 'MP-F-IT-005'; }
 
+function collectFiles(req) {
+  if (Array.isArray(req.files)) return req.files;
+  if (req.files && typeof req.files === 'object') return Object.values(req.files).flat().filter(Boolean);
+  return [];
+}
+
 async function generateNextWoNo(t) {
   const prefix = `${resolveWoPrefix()}/`;
   const last = await WorkOrder.findOne({
@@ -560,54 +566,59 @@ module.exports = {
       return res.status(500).json({ error: 'Internal error' });
     }
   },
+  
 
   uploadAttachments: async (req, res) => {
-    try {
-      const wo = await WorkOrder.findByPk(req.params.id);
-      if (!wo) return res.status(404).json({ error: 'Not found' });
+   try {
+    const woId = String(req.params.id);
+    const wo = await WorkOrder.findByPk(woId);
+    if (!wo) return res.status(404).json({ error: 'WO not found' });
 
-      const files = req.files || [];
-      if (!files.length) return res.status(400).json({ error: 'files required' });
+    const incoming = collectFiles(req);
+    console.log('WO_UPLOAD_DEBUG', { woId, filesCount: incoming.length });
 
-      const rows = await Promise.all(
-        files.map((f) =>
-          WorkOrderAttachment.create({
-            work_order_id: wo.id,
-            file_name: f.originalname,
-            file_path: toPublicPath(f.path),
-            mime_type: f.mimetype,
-            uploaded_by: req.user.id,
-          })
-        )
-      );
+    if (incoming.length === 0) {
+      return res.status(400).json({ error: 'No files uploaded. Use multipart/form-data' });
+    }
 
-      const newImagePaths = files
-        .filter((f) => String(f.mimetype || '').startsWith('image/'))
-        .map((f) => toPublicPath(f.path));
+    const dstDir = ensureDir(workorderDir(woId));
+    const created = [];
 
-      if (newImagePaths.length) {
-        let current = [];
-        try {
-          const parsed = JSON.parse(wo.asset || '[]');
-          if (Array.isArray(parsed)) current = parsed.map(String);
-          else if (wo.asset) current = [String(wo.asset)];
-        } catch { if (wo.asset) current = [String(wo.asset)]; }
+    for (const f of incoming) {
+      const ext  = (path.extname(f.originalname || '') || '').toLowerCase();
+      const base = String(f.originalname || `file${ext}`).replace(/[^\w.\-]+/g,'_').slice(-180);
+      const name = `${Date.now()}_${base}`;
+      const to   = path.join(dstDir, name);
 
-        const combined = [...newImagePaths, ...current]
-          .filter(Boolean)
-          .filter((v, i, arr) => arr.indexOf(v) === i)
-          .slice(0, 2);
-
-        wo.asset = JSON.stringify(combined);
-        await wo.save();
+      if (f.buffer) {
+        await fsp.writeFile(to, f.buffer);
+      } else if (f.path) {
+        try { await fsp.rename(f.path, to); }
+        catch { await fsp.copyFile(f.path, to); await fsp.unlink(f.path).catch(()=>{}); }
+      } else {
+        continue;
       }
 
-      return res.status(201).json(rows);
-    } catch (e) {
-      console.error('WO_UPLOAD_MULTI_ERR', e);
-      return res.status(500).json({ error: 'Internal error' });
+      const rel   = toRel(to);
+      const mtype = mime.lookup(name) || null;
+
+      const row = await WorkOrderAttachment.create({
+        work_order_id: wo.id,
+        file_name: name,
+        file_path: rel,                 // ← SIMPAN REL PATH, bukan /uploads/tmp/...
+        mime_type: mtype,
+        uploaded_by: req.user.id,
+      });
+
+      created.push({ ...row.toJSON(), url: toApiUrl(rel) }); // url untuk FE (streaming)
     }
-  },
+
+    res.status(201).json({ ok: true, attachments: created });
+  } catch (e) {
+    console.error('WO_UPLOAD_ERR', e);
+    res.status(500).json({ error: 'Internal error' });
+  }
+},
 
   deleteAttachment: async (req, res) => {
     try {
