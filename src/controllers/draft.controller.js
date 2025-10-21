@@ -50,10 +50,6 @@ function fileInfoFromAbs(absFull, scope) {
 }
 
 async function resolveTarget(draftId) {
-  const row = await WorkOrderDraft.findByPk(draftId, { attributes: ['id', 'work_order_id'] }).catch(() => null);
-  if (row && row.work_order_id) {
-    return { type: 'wo', dir: workorderBaseDir(row.work_order_id), woId: String(row.work_order_id), draftId: String(draftId) };
-  }
   return { type: 'draft', dir: draftBaseDir(draftId), draftId: String(draftId) };
 }
 
@@ -146,34 +142,36 @@ exports.deleteDraft = async (req, res) => {
 
 function collectFiles(req) {
   if (Array.isArray(req.files)) return req.files;
-  if (req.files && typeof req.files === 'object') return Object.values(req.files).flat().filter(Boolean);
+  if (req.files && typeof req.files === 'object') {
+    return Object.values(req.files).flat().filter(Boolean);
+  }
   return [];
 }
 
 exports.uploadDraftFiles = async (req, res) => {
   try {
     const draftId = String(req.params.id);
-    const tgt = await resolveTarget(draftId); 
+    const tgt = await resolveTarget(draftId);
     ensureDirSync(tgt.dir);
 
     const files = collectFiles(req);
-    console.log('UPLOAD_DEBUG after collect files.length=', files.length);
+    console.log('UPLOAD_DEBUG DRAFT', { draftId, ct: req.headers['content-type'], len: req.headers['content-length'], filesCount: files.length });
 
     if (files.length === 0) {
       return res.status(400).json({
-        error: 'No files uploaded. Use multipart/form-data with field name files|file|attachments|attachments[]',
-        contentType: req.headers['content-type'] || null
+        error: 'No files uploaded. Use multipart/form-data with field files|file|attachments|attachments[]'
       });
     }
 
     for (const f of files) {
-      const orig = f.path; 
+      const orig = f.path;
       const ext  = (path.extname(f.originalname || '') || '').toLowerCase();
       const base = String(f.originalname || `file${ext}`).replace(/[^\w.\-]+/g,'_').slice(-180);
       const name = `${Date.now()}_${base}`;
       const dest = path.join(tgt.dir, name);
+
       try {
-        await fsp.rename(orig, dest); 
+        await fsp.rename(orig, dest);
       } catch (err) {
         console.warn('RENAME_FAILED_COPY_FALLBACK', err?.message);
         await fsp.copyFile(orig, dest);
