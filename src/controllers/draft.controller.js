@@ -148,6 +148,7 @@ function collectFiles(req) {
   return [];
 }
 
+
 exports.uploadDraftFiles = async (req, res) => {
   try {
     const draftId = String(req.params.id);
@@ -155,7 +156,9 @@ exports.uploadDraftFiles = async (req, res) => {
     ensureDirSync(tgt.dir);
 
     const files = collectFiles(req);
-    console.log('UPLOAD_DEBUG DRAFT', { draftId, ct: req.headers['content-type'], len: req.headers['content-length'], filesCount: files.length });
+    console.log('UPLOAD_DEBUG DRAFT', {
+      draftId, ct: req.headers['content-type'], len: req.headers['content-length'], filesCount: files.length
+    });
 
     if (files.length === 0) {
       return res.status(400).json({
@@ -164,18 +167,20 @@ exports.uploadDraftFiles = async (req, res) => {
     }
 
     for (const f of files) {
-      const orig = f.path;
       const ext  = (path.extname(f.originalname || '') || '').toLowerCase();
       const base = String(f.originalname || `file${ext}`).replace(/[^\w.\-]+/g,'_').slice(-180);
       const name = `${Date.now()}_${base}`;
       const dest = path.join(tgt.dir, name);
 
-      try {
-        await fsp.rename(orig, dest);
-      } catch (err) {
-        console.warn('RENAME_FAILED_COPY_FALLBACK', err?.message);
-        await fsp.copyFile(orig, dest);
-        await fsp.unlink(orig).catch(()=>{});
+      if (f.buffer && f.buffer.length >= 0) {
+        // tulis langsung dari memory (tidak ada tmp)
+        await fsp.writeFile(dest, f.buffer);
+      } else if (f.path) {
+        // fallback bila masih ada router yg pakai diskStorage
+        try { await fsp.rename(f.path, dest); }
+        catch { await fsp.copyFile(f.path, dest); await fsp.unlink(f.path).catch(()=>{}); }
+      } else {
+        console.warn('UPLOAD_SKIP: file tanpa buffer/path', f.fieldname, f.originalname);
       }
     }
 

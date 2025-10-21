@@ -76,4 +76,25 @@ app.get('/api/files/*', filesController.streamByRel);
 
 app.use((req, res) => res.status(404).json({ error: 'Not Found' }));
 
+app.post('/__debug/nas-touch', async (req, res) => {
+  try {
+    const NAS_ROOT = process.env.NAS_ROOT || '/mnt/nas/mp-apps';
+    const p = path.join(NAS_ROOT, 'tmp', `touch_${Date.now()}.txt`);
+    await fsp.mkdir(path.dirname(p), { recursive: true });
+    await fsp.writeFile(p, 'ok');
+    res.json({ ok: true, wrote: p });
+  } catch (e) {
+    res.status(500).json({ ok: false, message: e.message });
+  }
+});
+
+app.post('/__debug/echo-upload', multer({ storage: multer.memoryStorage() }).any(), (req, res) => {
+  res.json({
+    ct: req.headers['content-type'],
+    filesCount: (req.files||[]).length,
+    files: (req.files||[]).map(f => ({ field: f.fieldname, name: f.originalname, size: f.size, hasBuffer: !!f.buffer })),
+    bodyKeys: Object.keys(req.body||{})
+  });
+});
+
 module.exports = app;

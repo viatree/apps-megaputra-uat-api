@@ -28,15 +28,15 @@ const storage = multer.diskStorage({
   filename: (_req, file, cb) => cb(null, `${Date.now()}_${sanitize(file.originalname)}`),
 });
 
-const upload = multer({ storage }).any();
+const upload = multer({ storage: multer.memoryStorage() }).any();
 
 function postMulterLogger(req, _res, next) {
   const files = Array.isArray(req.files) ? req.files : [];
-  console.log('UPLOAD_DEBUG ROUTER', {
+  console.log('UPLOAD_DEBUG ROUTER draft', {
     ct: req.headers['content-type'],
     len: req.headers['content-length'],
     filesCount: files.length,
-    fields: files.map(f => [f.fieldname, f.originalname, f.size])
+    fields: files.map(f => [f.fieldname, f.originalname, f.size, !!f.buffer])
   });
   next();
 }
@@ -60,8 +60,8 @@ router.get('/:id', ctrl.getDraft);
 router.get('/', ctrl.listDrafts);
 router.delete('/:id', ctrl.deleteDraft);
 
-router.post('/:id/upload',      loadTarget, upload, postMulterLogger, ctrl.uploadDraftFiles, multerErr);
-router.post('/:id/attachments', loadTarget, upload, postMulterLogger, ctrl.uploadDraftFiles, multerErr);
+router.post('/:id/upload',      upload, postMulterLogger, ctrl.uploadDraftFiles);
+router.post('/:id/attachments', upload, postMulterLogger, ctrl.uploadDraftFiles);
 
 router.delete('/:id/attachments/:name', ctrl.deleteDraftAttachment);
 router.post('/:id/promote/:woId', ctrl.promoteDraft);
