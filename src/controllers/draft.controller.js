@@ -146,39 +146,38 @@ exports.deleteDraft = async (req, res) => {
 
 function collectFiles(req) {
   if (Array.isArray(req.files)) return req.files;
-  if (req.files && typeof req.files === 'object') {
-    return Object.values(req.files).flat().filter(Boolean);
-  }
+  if (req.files && typeof req.files === 'object') return Object.values(req.files).flat().filter(Boolean);
   return [];
 }
-
 
 exports.uploadDraftFiles = async (req, res) => {
   try {
     const draftId = String(req.params.id);
-    const tgt = await resolveTarget(draftId);
+    const tgt = await resolveTarget(draftId); 
     ensureDirSync(tgt.dir);
 
     const files = collectFiles(req);
+    console.log('UPLOAD_DEBUG after collect files.length=', files.length);
+
     if (files.length === 0) {
-      console.warn('UPLOAD: req.files kosong. Pastikan field bernama files|file|attachments|attachments[]');
-      return res.status(400).json({ error: 'No files uploaded. Use fields: files|file|attachments|attachments[]' });
+      return res.status(400).json({
+        error: 'No files uploaded. Use multipart/form-data with field name files|file|attachments|attachments[]',
+        contentType: req.headers['content-type'] || null
+      });
     }
 
     for (const f of files) {
+      const orig = f.path; 
+      const ext  = (path.extname(f.originalname || '') || '').toLowerCase();
+      const base = String(f.originalname || `file${ext}`).replace(/[^\w.\-]+/g,'_').slice(-180);
+      const name = `${Date.now()}_${base}`;
+      const dest = path.join(tgt.dir, name);
       try {
-        const orig = f.path; 
-        const ext  = (path.extname(f.originalname || '') || '').toLowerCase();
-        const safe = sanitizeName(f.originalname || `file${ext}`);
-        const name = `${Date.now()}_${safe}`;
-        const dest = path.join(tgt.dir, name);
-
-        await fsp.rename(orig, dest).catch(async () => {
-          await fsp.copyFile(orig, dest);
-          await fsp.unlink(orig).catch(() => {});
-        });
+        await fsp.rename(orig, dest); 
       } catch (err) {
-        console.warn('UPLOAD_MOVE_WARN', err);
+        console.warn('RENAME_FAILED_COPY_FALLBACK', err?.message);
+        await fsp.copyFile(orig, dest);
+        await fsp.unlink(orig).catch(()=>{});
       }
     }
 
