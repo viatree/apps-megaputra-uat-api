@@ -4,6 +4,8 @@ const express = require('express');
 const path = require('path');
 const cors = require('cors');
 
+const filesController = require('./controllers/files.controller');
+
 const authRoutes = require('./routes/auth.routes');
 const userRoutes = require('./routes/users.routes');
 const divisionRoutes = require('./routes/divisions.routes');
@@ -69,6 +71,8 @@ app.use('/api/notifications', notificationRoutes);
 app.use('/api/machines', machineRoutes);
 
 app.get('/api/health', (_, res) => res.json({ ok: true }));
+app.get('/api/files/*', filesController.streamByRel);
+
 
 app.use((req, res) => res.status(404).json({ error: 'Not Found' }));
 

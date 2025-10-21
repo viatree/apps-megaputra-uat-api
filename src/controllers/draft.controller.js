@@ -1,44 +1,74 @@
+'use strict';
+
 const fs = require('fs');
+const fsp = fs.promises;
 const path = require('path');
 const mime = require('mime-types');
-const { WorkOrderDraft, WorkOrder, WorkOrderAttachment } = require('../models');
+const {
+  WorkOrderDraft,
+  WorkOrder,
+  WorkOrderAttachment,
+} = require('../models');
 
-const UPLOAD_ROOT = path.resolve(process.cwd(), process.env.UPLOAD_DIR || 'uploads');
-const DRAFT_DIR = path.join(UPLOAD_ROOT, 'drafts');
-const WO_DIR = path.join(UPLOAD_ROOT, 'workorders');
+const NAS_ROOT = process.env.NAS_ROOT || '/mnt/nas/mp-apps';
+const NAS_FALLBACK = process.env.NAS_FALLBACK || '/var/tmp/mpapps-upload';
 
-function ensureDir(p) { fs.mkdirSync(p, { recursive: true }); return p; }
-function safeBase(name) { return path.basename(String(name || '')); }
+function getActiveRootSync() {
+  try { fs.accessSync(NAS_ROOT, fs.constants.W_OK); return NAS_ROOT; }
+  catch { return NAS_FALLBACK; }
+}
+
+function draftBaseDir(draftId)     { return path.join(getActiveRootSync(), 'Drafts',     String(draftId)); }
+function workorderBaseDir(woId)    { return path.join(getActiveRootSync(), 'Workorder',  String(woId));   }
+
+function ensureDirSync(p) { fs.mkdirSync(p, { recursive: true }); return p; }
+function safeBase(name)   { return path.basename(String(name || '')); }
+function sanitizeName(n)  { return String(n || 'file').replace(/[^\w.\-]+/g, '_').slice(-180); }
+
+function toRel(abs) {
+  const n = String(abs).replace(/\\/g,'/');
+  for (const base of [NAS_ROOT, NAS_FALLBACK]) {
+    const b = base.replace(/\\/g,'/');
+    if (n.startsWith(b)) return n.slice(b.length).replace(/^\/+/,'');
+  }
+  return n;
+}
+
+function toApiUrl(rel) { return `/api/files/${String(rel).replace(/^\/+/,'')}`; }
+
+function fileInfoFromAbs(absFull, scope) {
+  const rel = toRel(absFull);
+  const name = path.basename(absFull);
+  return {
+    id: name,
+    file_name: name,
+    file_path: toApiUrl(rel),      
+    mime_type: mime.lookup(name) || null,
+    scope,
+  };
+}
 
 async function resolveTarget(draftId) {
   const row = await WorkOrderDraft.findByPk(draftId, { attributes: ['id', 'work_order_id'] }).catch(() => null);
   if (row && row.work_order_id) {
-    return { type: 'wo', dir: path.join(WO_DIR, String(row.work_order_id)), woId: String(row.work_order_id), draftId: String(draftId) };
+    return { type: 'wo', dir: workorderBaseDir(row.work_order_id), woId: String(row.work_order_id), draftId: String(draftId) };
   }
-  return { type: 'draft', dir: path.join(DRAFT_DIR, String(draftId)), draftId: String(draftId) };
+  return { type: 'draft', dir: draftBaseDir(draftId), draftId: String(draftId) };
 }
 
 async function attachmentsFor(draftId) {
   const tgt = await resolveTarget(draftId);
-  let names = [];
+  let entries = [];
   try {
-    names = fs.readdirSync(tgt.dir, { withFileTypes: true })
+    ensureDirSync(tgt.dir);
+    entries = fs.readdirSync(tgt.dir, { withFileTypes: true })
       .filter((d) => d.isFile())
-      .map((d) => d.name);
-  } catch {}
-  const base =
-    tgt.type === 'wo'
-      ? `/uploads/workorders/${encodeURIComponent(tgt.woId)}`
-      : `/uploads/drafts/${encodeURIComponent(tgt.draftId)}`;
-
-  return names.map((name) => ({
-    id: name,
-    file_name: name,
-    file_path: `${base}/${encodeURIComponent(name)}`,
-    mime_type: mime.lookup(name) || null,
-    scope: tgt.type,
-  }));
+      .map((d) => path.join(tgt.dir, d.name))
+      .map((abs) => fileInfoFromAbs(abs, tgt.type));
+  } catch { }
+  return entries;
 }
+
 
 exports.upsertDraft = async (req, res) => {
   try {
@@ -104,7 +134,7 @@ exports.deleteDraft = async (req, res) => {
     });
     if (!n) return res.status(404).json({ error: 'Not found' });
 
-    const dir = path.join(DRAFT_DIR, String(req.params.id));
+    const dir = draftBaseDir(String(req.params.id));
     try { if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true }); } catch {}
 
     res.json({ ok: true });
@@ -116,7 +146,33 @@ exports.deleteDraft = async (req, res) => {
 
 exports.uploadDraftFiles = async (req, res) => {
   try {
-    res.status(201).json({ attachments: await attachmentsFor(req.params.id) });
+    const draftId = String(req.params.id);
+    const tgt = await resolveTarget(draftId);
+
+    ensureDirSync(tgt.dir);
+
+    const moved = [];
+    const files = Array.isArray(req.files) ? req.files : [];
+    for (const f of files) {
+      try {
+        const orig = f.path; 
+        const ext = (path.extname(f.originalname || '') || '').toLowerCase();
+        const safe = sanitizeName(f.originalname || 'file') || ('file' + ext);
+        const name = `${Date.now()}_${safe}`;
+        const dest = path.join(tgt.dir, name);
+
+        await fsp.rename(orig, dest).catch(async () => {
+          await fsp.copyFile(orig, dest);
+          await fsp.unlink(orig).catch(() => {});
+        });
+
+        moved.push(fileInfoFromAbs(dest, tgt.type));
+      } catch (err) {
+        console.warn('UPLOAD_MOVE_WARN', err);
+      }
+    }
+
+    res.status(201).json({ attachments: await attachmentsFor(draftId) });
   } catch (e) {
     console.error('DRAFT_UPLOAD_ERR', e);
     res.status(500).json({ error: 'Internal error' });
@@ -148,42 +204,48 @@ exports.promoteDraft = async (req, res) => {
     const wo = await WorkOrder.findByPk(woId);
     if (!wo) return res.status(404).json({ error: 'WO not found' });
 
-    const src = await resolveTarget(draftId);
-    const dstDir = path.join(WO_DIR, woId);
-    ensureDir(dstDir);
+    const srcDir = draftBaseDir(draftId);
+    const dstDir = workorderBaseDir(woId);
+    ensureDirSync(dstDir);
 
     let names = [];
     try {
-      names = fs.readdirSync(src.dir, { withFileTypes: true })
+      names = fs.readdirSync(srcDir, { withFileTypes: true })
         .filter((d) => d.isFile()).map((d) => d.name);
-    } catch {}
+    } catch { }
 
     const created = [];
     for (const name of names) {
-      const from = path.join(src.dir, name);
-      const to = path.join(dstDir, name);
-      if (src.type === 'wo' && src.woId === woId) {
-      } else {
-        try { fs.copyFileSync(from, to); } catch {}
-        try { if (src.type === 'draft') fs.unlinkSync(from); } catch {}
+      const from = path.join(srcDir, name);
+      const to   = path.join(dstDir, name);
+
+      try {
+        await fsp.rename(from, to);
+      } catch {
+        try { await fsp.copyFile(from, to); await fsp.unlink(from).catch(()=>{}); } catch {}
       }
+
       const mtype = mime.lookup(name) || null;
+      const rel   = toRel(to); 
+
       const row = await WorkOrderAttachment.create({
         work_order_id: wo.id,
         file_name: name,
-        file_path: `/uploads/workorders/${encodeURIComponent(woId)}/${encodeURIComponent(name)}`,
+        file_path: rel,               
         mime_type: mtype,
         uploaded_by: req.user.id,
       });
-      created.push(row);
+
+      created.push({
+        ...row.toJSON(),
+        url: toApiUrl(rel),
+      });
     }
 
-    if (src.type === 'draft') {
-      try {
-        const rest = fs.readdirSync(src.dir);
-        if (!rest.length) fs.rmSync(src.dir, { recursive: true, force: true });
-      } catch {}
-    }
+    try {
+      const rest = fs.readdirSync(srcDir);
+      if (!rest.length) fs.rmSync(srcDir, { recursive: true, force: true });
+    } catch {}
 
     return res.json({ ok: true, attachments: created });
   } catch (e) {
