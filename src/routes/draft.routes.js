@@ -28,7 +28,6 @@ async function loadTarget(req, _res, next) {
 const storage = multer.diskStorage({
   destination: (req, _file, cb) => {
     const dir = req._uploadTarget?.dir || ensureDir(path.join(DRAFT_TMP_DIR, String(req.params.id)));
-    const dir = req._uploadTarget?.dir || ensureDir(path.join(DRAFT_TMP_DIR, String(req.params.id)));
     cb(null, dir);
   },
   filename: (_req, file, cb) => cb(null, `${Date.now()}_${sanitize(file.originalname)}`),
@@ -43,7 +42,7 @@ function postMulterLogger(req, _res, next) {
     if (Array.isArray(req.files)) {
       for (const f of req.files) console.log('UPLOAD_FILE', f.fieldname, f.originalname, f.size, f.path);
     }
-  } catch(e) { }
+  } catch(e) {  }
   next();
 }
 
