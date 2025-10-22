@@ -4,8 +4,6 @@ const express = require('express');
 const path = require('path');
 const cors = require('cors');
 
-const filesController = require('./controllers/files.controller');
-
 const authRoutes = require('./routes/auth.routes');
 const userRoutes = require('./routes/users.routes');
 const divisionRoutes = require('./routes/divisions.routes');
@@ -26,7 +24,9 @@ const { APP_BASE_URL, CORS_ORIGINS } = process.env;
 if (!APP_BASE_URL && !CORS_ORIGINS) {
   throw new Error('APP_BASE_URL atau CORS_ORIGINS harus di-set di .env');
 }
-const ORIGINS = (CORS_ORIGINS ? CORS_ORIGINS.split(',').map(s => s.trim()).filter(Boolean) : [new URL(APP_BASE_URL).origin]);
+const ORIGINS = (CORS_ORIGINS
+  ? CORS_ORIGINS.split(',').map(s => s.trim()).filter(Boolean)
+  : [new URL(APP_BASE_URL).origin]);
 const ALLOWED_HEADERS = ['Content-Type','Authorization','X-Device-Id'];
 
 const corsOptions = {
@@ -55,6 +55,15 @@ app.use(express.urlencoded({ extended: true }));
 
 app.use('/uploads', express.static(path.join(__dirname, '..', 'uploads')));
 
+let filesController;
+try { filesController = require('./src/controllers/files.controller'); }
+catch (e) {
+  console.error('files.controller tidak ditemukan:', e.message);
+}
+if (filesController && typeof filesController.streamByRel === 'function') {
+  app.get('/api/files/*', filesController.streamByRel);
+}
+
 app.use('/__debug', debugRoutes);
 app.use('/api/auth', authRoutes);
 app.use('/api/users', userRoutes);
@@ -71,11 +80,17 @@ app.use('/api/notifications', notificationRoutes);
 app.use('/api/machines', machineRoutes);
 
 app.get('/api/health', (_, res) => res.json({ ok: true }));
-app.get('/api/files/*', filesController.streamByRel);
 
+const SHOW_ERROR_DETAIL = process.env.DEBUG_UPLOAD_ERRORS === '1';
+app.use((err, _req, res, _next) => {
+  console.error('UNCAUGHT_APP_ERR:', err && err.stack || err);
+  if (SHOW_ERROR_DETAIL) {
+    res.status(500).json({ error: err?.message || 'Internal error', stack: String(err?.stack || '') });
+  } else {
+    res.status(500).json({ error: 'Internal error' });
+  }
+});
 
 app.use((req, res) => res.status(404).json({ error: 'Not Found' }));
-
-
 
 module.exports = app;

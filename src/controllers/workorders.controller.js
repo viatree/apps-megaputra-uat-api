@@ -1,30 +1,43 @@
+'use strict';
+
 const { Op, fn, col, literal } = require('sequelize');
 const crypto = require('crypto');
 const dayjs = require('dayjs');
+const fs = require('fs');
+const fsp = fs.promises;
+const path = require('path');
+const mime = require('mime-types');
+
 const {
   sequelize,
   WorkOrder, WorkOrderComment, WorkOrderAttachment, WorkOrderHistory,
   WorkOrderStatus, WorkOrderPriority, WorkOrderCategory, User, Division, Technician,
 } = require('../models');
-const { toPublicPath } = require('../utils/upload');
 const { notifyWorkOrder } = require('../utils/notifyWorkOrder');
+
+
+let nas;
+try { nas = require('../src/lib/nas'); }
+catch (e1) {
+  try { nas = require('../lib/nas'); }
+  catch (e2) { console.error('LOAD_NAS_HELPER_FAILED', e1.message, e2.message); throw e2; }
+}
+const { ensureDir, workorderDir, toRel, toApiUrl } = nas;
+
 
 const clampInt = (val, def, min, max) => {
   const n = parseInt(val, 10);
   const v = Number.isFinite(n) ? n : def;
   return Math.max(min, Math.min(max, v));
 };
-
 async function statusId(code) {
   if (!code) return null;
   const r = await WorkOrderStatus.findOne({ where: { code: String(code).toUpperCase() } }).catch(() => null);
   return r?.id || null;
 }
-
 function randPublicId(len = 16) {
   return crypto.randomBytes(Math.ceil(len / 2)).toString('hex').slice(0, len);
 }
-
 async function resolvePriority({ priority_id, priority_code, priority_name }) {
   if (priority_id) {
     const row = await WorkOrderPriority.findByPk(priority_id).catch(() => null);
@@ -40,22 +53,16 @@ async function resolvePriority({ priority_id, priority_code, priority_name }) {
   }
   return null;
 }
-
-function getRoleCode(user) {
-  return String(user?.role || user?.Role?.code || user?.role_code || '').toUpperCase();
-}
-
+function getRoleCode(user) { return String(user?.role || user?.Role?.code || user?.role_code || '').toUpperCase(); }
 function scopeByRole(user) {
   const role = getRoleCode(user);
   const divisionId = user?.divisionId ?? user?.division_id ?? null;
   const isTechnician =
-    user?.isTechnician === true ||
-    user?.is_technician === 1 ||
-    ['TEKNISI', 'TECHNICIAN'].includes(role);
+    user?.isTechnician === true || user?.is_technician === 1 || ['TEKNISI', 'TECHNICIAN'].includes(role);
 
-  if (['ADMINISTRATOR', 'ADMIN', 'SUPERADMIN', 'SUPER_ADMIN'].includes(role)) return {};
+  if (['ADMINISTRATOR','ADMIN','SUPERADMIN','SUPER_ADMIN'].includes(role)) return {};
 
-  if (['ADMIN_DIVISI', 'ADMIN_DIVISION', 'DIVISION_ADMIN'].includes(role) && divisionId) {
+  if (['ADMIN_DIVISI','ADMIN_DIVISION','DIVISION_ADMIN'].includes(role) && divisionId) {
     const divId = Number(divisionId);
     return {
       [Op.or]: [
@@ -68,7 +75,6 @@ function scopeByRole(user) {
   if (isTechnician) return { assigned_to_id: user.id };
   return { requester_id: user.id };
 }
-
 function resolveWoPrefix() { return 'MP-F-IT-005'; }
 
 function collectFiles(req) {
@@ -114,6 +120,7 @@ async function countByStatus(whereScope) {
   out.HOLD = await WorkOrder.count({ where: { ...whereScope, hold_active: { [Op.gt]: 0 } } });
   return out;
 }
+
 
 module.exports = {
   summary: async (_req, res) => {
@@ -548,7 +555,6 @@ module.exports = {
         return res.json({ ok: true, state: 'NONE' });
       }
 
-      
       const started = wo.hold_started_at ? new Date(wo.hold_started_at) : null;
       const add = started ? Math.max(0, Math.floor((Date.now() - started.getTime()) / 1000)) : 0;
       wo.hold_total_seconds = Number(wo.hold_total_seconds || 0) + add;
@@ -566,59 +572,59 @@ module.exports = {
       return res.status(500).json({ error: 'Internal error' });
     }
   },
+
   
-
   uploadAttachments: async (req, res) => {
-   try {
-    const woId = String(req.params.id);
-    const wo = await WorkOrder.findByPk(woId);
-    if (!wo) return res.status(404).json({ error: 'WO not found' });
+    try {
+      const woId = String(req.params.id);
+      const wo = await WorkOrder.findByPk(woId);
+      if (!wo) return res.status(404).json({ error: 'WO not found' });
 
-    const incoming = collectFiles(req);
-    console.log('WO_UPLOAD_DEBUG', { woId, filesCount: incoming.length });
+      const incoming = collectFiles(req);
+      console.log('WO_UPLOAD_DEBUG', { woId, filesCount: incoming.length });
 
-    if (incoming.length === 0) {
-      return res.status(400).json({ error: 'No files uploaded. Use multipart/form-data' });
-    }
-
-    const dstDir = ensureDir(workorderDir(woId));
-    const created = [];
-
-    for (const f of incoming) {
-      const ext  = (path.extname(f.originalname || '') || '').toLowerCase();
-      const base = String(f.originalname || `file${ext}`).replace(/[^\w.\-]+/g,'_').slice(-180);
-      const name = `${Date.now()}_${base}`;
-      const to   = path.join(dstDir, name);
-
-      if (f.buffer) {
-        await fsp.writeFile(to, f.buffer);
-      } else if (f.path) {
-        try { await fsp.rename(f.path, to); }
-        catch { await fsp.copyFile(f.path, to); await fsp.unlink(f.path).catch(()=>{}); }
-      } else {
-        continue;
+      if (incoming.length === 0) {
+        return res.status(400).json({ error: 'No files uploaded. Use multipart/form-data' });
       }
 
-      const rel   = toRel(to);
-      const mtype = mime.lookup(name) || null;
+      const dstDir = ensureDir(workorderDir(woId));
+      const created = [];
 
-      const row = await WorkOrderAttachment.create({
-        work_order_id: wo.id,
-        file_name: name,
-        file_path: rel,                 // ← SIMPAN REL PATH, bukan /uploads/tmp/...
-        mime_type: mtype,
-        uploaded_by: req.user.id,
-      });
+      for (const f of incoming) {
+        const ext  = (path.extname(f.originalname || '') || '').toLowerCase();
+        const base = String(f.originalname || `file${ext}`).replace(/[^\w.\-]+/g,'_').slice(-180);
+        const name = `${Date.now()}_${base}`;
+        const to   = path.join(dstDir, name);
 
-      created.push({ ...row.toJSON(), url: toApiUrl(rel) }); // url untuk FE (streaming)
+        if (f.buffer) {
+          await fsp.writeFile(to, f.buffer);
+        } else if (f.path) {
+          try { await fsp.rename(f.path, to); }
+          catch { await fsp.copyFile(f.path, to); await fsp.unlink(f.path).catch(()=>{}); }
+        } else {
+          continue;
+        }
+
+        const rel   = toRel(to);
+        const mtype = mime.lookup(name) || null;
+
+        const row = await WorkOrderAttachment.create({
+          work_order_id: wo.id,
+          file_name: name,
+          file_path: rel,      
+          mime_type: mtype,
+          uploaded_by: req.user.id,
+        });
+
+        created.push({ ...row.toJSON(), url: toApiUrl(rel) }); 
+      }
+
+      res.status(201).json({ ok: true, attachments: created });
+    } catch (e) {
+      console.error('WO_UPLOAD_ERR', e);
+      res.status(500).json({ error: 'Internal error' });
     }
-
-    res.status(201).json({ ok: true, attachments: created });
-  } catch (e) {
-    console.error('WO_UPLOAD_ERR', e);
-    res.status(500).json({ error: 'Internal error' });
-  }
-},
+  },
 
   deleteAttachment: async (req, res) => {
     try {

@@ -1,6 +1,11 @@
 'use strict';
 
 const { Op, fn, col } = require('sequelize');
+const fs = require('fs');
+const fsp = fs.promises;
+const path = require('path');
+const mime = require('mime-types');
+
 const {
   sequelize,
   Patrol,
@@ -12,15 +17,21 @@ const {
   Division,
   User,
 } = require('../models');
-const { toPublicPath } = require('../utils/upload');
 
-let notifyPatrolById = async () => {  };
-try {
-  ({ notifyPatrolById } = require('../utils/notifyPatrols'));
-} catch (_) {}
+let notifyPatrolById = async () => {};
+try { ({ notifyPatrolById } = require('../utils/notifyPatrols')); } catch (_) {}
+
+
+let nas;
+try { nas = require('../src/lib/nas'); }
+catch (e1) {
+  try { nas = require('../lib/nas'); }
+  catch (e2) { console.error('LOAD_NAS_HELPER_FAILED', e1.message, e2.message); throw e2; }
+}
+const { ensureDir, patrolDir, toRel, toApiUrl } = nas;
+
 
 const CANON_DISPLAY = { DRAFT:'Draft', OPEN:'Open', DONE:'Done', REVISED:'Revised', CLOSED:'Closed' };
-
 const ALIASES = {
   open:'OPEN', new:'OPEN', on_process:'OPEN', in_process:'OPEN', inprogress:'OPEN',
   done:'DONE', submit:'DONE', submitted:'DONE',
@@ -28,7 +39,6 @@ const ALIASES = {
   close:'CLOSED', closed:'CLOSED',
   draft:'DRAFT',
 };
-
 async function ensureStatus(codeUpper) {
   if (!CANON_DISPLAY[codeUpper]) return null;
   const [row] = await PatrolStatus.findOrCreate({
@@ -37,13 +47,11 @@ async function ensureStatus(codeUpper) {
   }).catch(() => [null]);
   return row?.id || null;
 }
-
 function collectFiles(req) {
   if (Array.isArray(req.files)) return req.files;
   if (req.files && typeof req.files === 'object') return Object.values(req.files).flat().filter(Boolean);
   return [];
 }
-
 async function patrolStatusIdFromCode(input) {
   if (!input) return null;
   const lower = String(input).trim().toLowerCase();
@@ -51,25 +59,12 @@ async function patrolStatusIdFromCode(input) {
   if (!canonical) return null;
   return ensureStatus(canonical);
 }
-
 function genPublicId(len = 10) {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   let s = '';
   for (let i = 0; i < len; i++) s += chars[Math.floor(Math.random() * chars.length)];
   return s;
 }
-
-function genPatrolNo() {
-  const d = new Date();
-  const yy = String(d.getFullYear()).slice(-2);
-  const mm = String(d.getMonth() + 1).padStart(2, '0');
-  const dd = String(d.getDate()).padStart(2, '0');
-  const seq = Math.floor(Math.random() * 90000) + 10000;
-  return `PT-${yy}${mm}${dd}-${seq}`;
-}
-
-const PATROL_PREFIX = 'MP-F-DC-016';
-
 async function generateNextPatrolNo(t = null) {
   const PREFIX = 'MP-F-DC-016';
   const like = `${PREFIX}/`;
@@ -87,7 +82,6 @@ async function generateNextPatrolNo(t = null) {
   }
   return `${PREFIX}/${String(next).padStart(4, '0')}`;
 }
-
 const clampInt = (v, def, min, max) =>
   Math.max(min, Math.min(max, Number.isFinite(parseInt(v, 10)) ? parseInt(v, 10) : def));
 
@@ -99,7 +93,6 @@ const pickDivisionId = (reqOrUser) =>
   null;
 
 const isQHSE = (reqOrUser) => String(pickDivisionId(reqOrUser)) === '23';
-
 function scopePatrolByUser(req) {
   if (isQHSE(req)) return {};
   const u = pickUser(req);
@@ -112,7 +105,6 @@ function scopePatrolByUser(req) {
     ],
   };
 }
-
 function codeToKey(code) {
   const c = String(code || '').toUpperCase();
   if (c === 'NEW' || c === 'OPEN') return 'open';
@@ -121,6 +113,7 @@ function codeToKey(code) {
   if (c === 'CLOSED') return 'closed';
   return 'open';
 }
+
 
 async function summary(req, res) {
   try {
@@ -246,7 +239,6 @@ async function getReport(req, res) {
   res.json(json);
 }
 
-
 async function ensureDefaultCategoryId() {
   const defaultName = 'General';
   const [cat] = await PatrolCategory.findOrCreate({
@@ -286,12 +278,12 @@ async function createSimple(req, res) {
       });
       cid = cat.id;
     } else {
-      cid = await ensureDefaultCategoryId();  
+      cid = await ensureDefaultCategoryId();
     }
 
-    const payload = {
+    const row = await Patrol.create({
       public_id: genPublicId(),
-      patrol_no: await generateNextPatrolNo(), 
+      patrol_no: await generateNextPatrolNo(),
       title,
       description_text,
       location,
@@ -300,10 +292,8 @@ async function createSimple(req, res) {
       status_id: (await patrolStatusIdFromCode('open')) || 2,
       severity: ['Low','Medium','High','Critical'].includes(severity) ? severity : 'Medium',
       immediate_action: immediate_action || null,
-      category_id: cid,                        
-    };
-
-    const row = await Patrol.create(payload);
+      category_id: cid,
+    });
 
     await PatrolHistory.create({
       patrol_id: row.id,
@@ -318,6 +308,7 @@ async function createSimple(req, res) {
     return res.status(500).json({ error: 'Internal error' });
   }
 }
+
 async function addAction(req, res) {
   try {
     const actedBy = pickUserId(req);
@@ -392,9 +383,7 @@ async function changeStatus(req, res) {
 
     if (toCode === 'OPEN' && fromCode === 'REVISED') {
       if (!(userIsAssignee || userIsReporter || userIsQHSE || sameDivision)) {
-        return res
-          .status(403)
-          .json({ error: 'Only assignee/reporter/QHSE or a user from the target division can resubmit' });
+        return res.status(403).json({ error: 'Only assignee/reporter/QHSE or same-division user can resubmit' });
       }
 
       const doneSid = await patrolStatusIdFromCode('done');
@@ -434,7 +423,7 @@ async function changeStatus(req, res) {
 
     if (toCode === 'DONE' && !(userIsAssignee || userIsQHSE || (unassignedToUser && sameDivision))) {
       return res.status(403).json({
-        error: 'Only assignee, QHSE, or a user from the target division (when unassigned) can mark as Done',
+        error: 'Only assignee, QHSE, or same-division user (when unassigned) can mark as Done',
       });
     }
 
@@ -489,9 +478,9 @@ async function changeStatus(req, res) {
 }
 
 async function uploadAttachments(req, res) {
- try {
+  try {
     const reportId = String(req.params.id);
-    const rpt = await PatrolReport.findByPk(reportId);
+    const rpt = await Patrol.findByPk(reportId);              
     if (!rpt) return res.status(404).json({ error: 'Report not found' });
 
     const incoming = collectFiles(req);
@@ -519,7 +508,7 @@ async function uploadAttachments(req, res) {
       const mtype = mime.lookup(name) || null;
 
       const row = await PatrolAttachment.create({
-        report_id: rpt.id,              // sesuaikan kolom foreign key
+        patrol_id: rpt.id,            
         file_name: name,
         file_path: rel,
         mime_type: mtype,
@@ -577,7 +566,7 @@ module.exports = {
   createSimple,
   addAction,
   changeStatus,
-  uploadAttachments,
+  uploadAttachments, 
   resendEmail,
   notify,
 };

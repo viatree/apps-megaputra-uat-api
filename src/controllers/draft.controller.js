@@ -4,38 +4,22 @@ const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
 const mime = require('mime-types');
-const {
-  WorkOrderDraft,
-  WorkOrder,
-  WorkOrderAttachment,
-} = require('../models');
+const { WorkOrderDraft, WorkOrder, WorkOrderAttachment } = require('../models');
 
-
-const NAS_ROOT = process.env.NAS_ROOT || '/mnt/nas/mp-apps';
-const NAS_FALLBACK = process.env.NAS_FALLBACK || '/var/tmp/mpapps-upload';
-
-function getActiveRootSync() {
-  try { fs.accessSync(NAS_ROOT, fs.constants.W_OK); return NAS_ROOT; }
-  catch { return NAS_FALLBACK; }
+let nas;
+try { nas = require('../src/lib/nas'); }
+catch (e1) {
+  try { nas = require('../lib/nas'); }
+  catch (e2) { console.error('LOAD_NAS_HELPER_FAILED', e1.message, e2.message); throw e2; }
 }
+const { activeRoot, ensureDir, toRel, toApiUrl } = nas;
 
-function draftBaseDir(draftId)  { return path.join(getActiveRootSync(), 'Drafts',    String(draftId)); }
-function workorderBaseDir(woId) { return path.join(getActiveRootSync(), 'Workorder', String(woId)); }
+function draftBaseDir(draftId)  { return path.join(activeRoot(), 'Drafts',    String(draftId)); }
+function workorderBaseDir(woId) { return path.join(activeRoot(), 'Workorder', String(woId)); }
 
 function ensureDirSync(p) { fs.mkdirSync(p, { recursive: true }); return p; }
 function safeBase(name)   { return path.basename(String(name || '')); }
 function sanitizeName(n)  { return String(n || 'file').replace(/[^\w.\-]+/g, '_').slice(-180); }
-
-function toRel(abs) {
-  const n = String(abs).replace(/\\/g,'/');
-  for (const base of [NAS_ROOT, NAS_FALLBACK]) {
-    const b = base.replace(/\\/g,'/');
-    if (n.startsWith(b)) return n.slice(b.length).replace(/^\/+/,'');
-  }
-  return n;
-}
-
-function toApiUrl(rel) { return `/api/files/${String(rel).replace(/^\/+/,'')}`; }
 
 function fileInfoFromAbs(absFull, scope) {
   const rel = toRel(absFull);
@@ -43,7 +27,7 @@ function fileInfoFromAbs(absFull, scope) {
   return {
     id: name,
     file_name: name,
-    file_path: toApiUrl(rel), 
+    file_path: toApiUrl(rel),  
     mime_type: mime.lookup(name) || null,
     scope,
   };
@@ -62,7 +46,7 @@ async function attachmentsFor(draftId) {
       .filter((d) => d.isFile())
       .map((d) => path.join(tgt.dir, d.name))
       .map((abs) => fileInfoFromAbs(abs, tgt.type));
-  } catch {  }
+  } catch { /* ignore */ }
   return entries;
 }
 
@@ -148,7 +132,6 @@ function collectFiles(req) {
   return [];
 }
 
-
 exports.uploadDraftFiles = async (req, res) => {
   try {
     const draftId = String(req.params.id);
@@ -168,15 +151,13 @@ exports.uploadDraftFiles = async (req, res) => {
 
     for (const f of files) {
       const ext  = (path.extname(f.originalname || '') || '').toLowerCase();
-      const base = String(f.originalname || `file${ext}`).replace(/[^\w.\-]+/g,'_').slice(-180);
+      const base = sanitizeName(f.originalname || `file${ext}`);
       const name = `${Date.now()}_${base}`;
       const dest = path.join(tgt.dir, name);
 
       if (f.buffer && f.buffer.length >= 0) {
-        // tulis langsung dari memory (tidak ada tmp)
         await fsp.writeFile(dest, f.buffer);
       } else if (f.path) {
-        // fallback bila masih ada router yg pakai diskStorage
         try { await fsp.rename(f.path, dest); }
         catch { await fsp.copyFile(f.path, dest); await fsp.unlink(f.path).catch(()=>{}); }
       } else {
@@ -208,7 +189,6 @@ exports.deleteDraftAttachment = async (req, res) => {
   }
 };
 
-
 exports.promoteDraft = async (req, res) => {
   try {
     const draftId = String(req.params.id);
@@ -225,7 +205,7 @@ exports.promoteDraft = async (req, res) => {
     try {
       names = fs.readdirSync(srcDir, { withFileTypes: true })
         .filter((d) => d.isFile()).map((d) => d.name);
-    } catch {  }
+    } catch { /* ignore */ }
 
     const created = [];
     for (const name of names) {
@@ -233,9 +213,7 @@ exports.promoteDraft = async (req, res) => {
       const to   = path.join(dstDir, name);
 
       try { await fsp.rename(from, to); }
-      catch {
-        try { await fsp.copyFile(from, to); await fsp.unlink(from).catch(()=>{}); } catch {}
-      }
+      catch { await fsp.copyFile(from, to); await fsp.unlink(from).catch(()=>{}); }
 
       const mtype = mime.lookup(name) || null;
       const rel   = toRel(to);
@@ -243,7 +221,7 @@ exports.promoteDraft = async (req, res) => {
       const row = await WorkOrderAttachment.create({
         work_order_id: wo.id,
         file_name: name,
-        file_path: rel,              
+        file_path: rel,             
         mime_type: mtype,
         uploaded_by: req.user.id,
       });
