@@ -1,68 +1,21 @@
-const express = require('express');
-const router = express.Router();
-const fs = require('fs');
-const path = require('path');
-const multer = require('multer');
+'use strict';
 
+const express = require('express');
+const multer  = require('multer');
 const { authRequired } = require('../middleware/auth');
 const ctrl = require('../controllers/draft.controller');
-const { WorkOrderDraft } = require('../models');
 
+const router = express.Router();
 router.use(authRequired);
 
-const TMP_BASE = process.env.UPLOAD_TMP_ROOT || '/var/tmp/mpapps-upload/tmp';
-const DRAFT_TMP_DIR = path.join(TMP_BASE, 'drafts');
-fs.mkdirSync(DRAFT_TMP_DIR, { recursive: true });
-
-function ensureDir(p) { fs.mkdirSync(p, { recursive: true }); return p; }
-function sanitize(name) { return String(name || 'file').replace(/[^\w.\-]+/g, '_').slice(-120); }
-
-async function loadTarget(req, _res, next) {
-  const id = String(req.params.id);
-  req._uploadTarget = { type: 'draft', dir: ensureDir(path.join(DRAFT_TMP_DIR, id)) };
-  next();
-}
-
-const storage = multer.diskStorage({
-  destination: (req, _file, cb) => cb(null, req._uploadTarget?.dir || ensureDir(path.join(DRAFT_TMP_DIR, String(req.params.id)))),
-  filename: (_req, file, cb) => cb(null, `${Date.now()}_${sanitize(file.originalname)}`),
-});
-
-const upload = multer({ storage: multer.memoryStorage() }).any();
-
-function postMulterLogger(req, _res, next) {
-  const files = Array.isArray(req.files) ? req.files : [];
-  console.log('UPLOAD_DEBUG ROUTER draft', {
-    ct: req.headers['content-type'],
-    len: req.headers['content-length'],
-    filesCount: files.length,
-    fields: files.map(f => [f.fieldname, f.originalname, f.size, !!f.buffer])
-  });
-  next();
-}
-
-function multerErr(err, _req, res, next) {
-  if (!err) return next();
-  console.error('MULTER_ERR', err.code, err.message);
-  res.status(400).json({ error: 'Upload error', code: err.code, message: err.message });
-}
-
-function multerErrorHandler(err, _req, res, next) {
-  if (err) {
-    console.error('MULTER_ERR', err.code, err.message);
-    return res.status(400).json({ error: 'Upload error', code: err.code, message: err.message });
-  }
-  next();
-}
+const upload = multer({ storage: multer.memoryStorage() });
 
 router.post('/upsert', ctrl.upsertDraft);
 router.get('/:id', ctrl.getDraft);
 router.get('/', ctrl.listDrafts);
 router.delete('/:id', ctrl.deleteDraft);
 
-router.post('/:id/upload',      upload, postMulterLogger, ctrl.uploadDraftFiles);
-router.post('/:id/attachments', upload, postMulterLogger, ctrl.uploadDraftFiles);
-
+router.post('/:id/upload', upload.array('files', 20), ctrl.uploadDraftFiles);
 router.delete('/:id/attachments/:name', ctrl.deleteDraftAttachment);
 router.post('/:id/promote/:woId', ctrl.promoteDraft);
 
