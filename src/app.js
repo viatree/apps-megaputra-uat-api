@@ -17,6 +17,7 @@ const lookupsRouter = require('./routes/lookups.route');
 const technicianRoutes = require('./routes/technician.routes');
 const notificationRoutes = require('./routes/notifications.routes');
 const machineRoutes = require('./routes/machine.routes');
+const fileRoutes = require('./routes/files.routes');
 
 const app = express();
 
@@ -63,7 +64,7 @@ catch (e) {
 if (filesController && typeof filesController.streamByRel === 'function') {
   app.get('/api/files/*', filesController.streamByRel);
 }
-
+app.use(fileRoutes);
 app.use('/__debug', debugRoutes);
 app.use('/api/auth', authRoutes);
 app.use('/api/users', userRoutes);
