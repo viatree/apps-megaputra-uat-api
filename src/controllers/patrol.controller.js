@@ -23,13 +23,8 @@ try { ({ notifyPatrolById } = require('../utils/notifyPatrols')); } catch (_) {}
 
 
 let nas;
-try { nas = require('../src/lib/nas'); }
-catch (e1) {
-  try { nas = require('../lib/nas'); }
-  catch (e2) { console.error('LOAD_NAS_HELPER_FAILED', e1.message, e2.message); throw e2; }
-}
-const { ensureDir, patrolDir, toRel, toApiUrl } = nas;
-
+try { nas = require('../src/lib/nas'); } catch { nas = require('../lib/nas'); }
+const { patrolDirByDate, ensureDir, toRel, toApiUrl } = nas;
 
 const CANON_DISPLAY = { DRAFT:'Draft', OPEN:'Open', DONE:'Done', REVISED:'Revised', CLOSED:'Closed' };
 const ALIASES = {
@@ -480,19 +475,19 @@ async function changeStatus(req, res) {
 async function uploadAttachments(req, res) {
   try {
     const reportId = String(req.params.id);
-    const rpt = await Patrol.findByPk(reportId);              
+    const rpt = await Patrol.findByPk(reportId);
     if (!rpt) return res.status(404).json({ error: 'Report not found' });
 
     const incoming = collectFiles(req);
     console.log('PATROL_UPLOAD_DEBUG', { reportId, filesCount: incoming.length });
-
     if (incoming.length === 0) {
       return res.status(400).json({ error: 'No files uploaded. Use multipart/form-data' });
     }
 
-    const dstDir = ensureDir(patrolDir(reportId));
-    const created = [];
+    const dstDir = patrolDirByDate(new Date());   // ← per tanggal
+    ensureDir(dstDir);
 
+    const created = [];
     for (const f of incoming) {
       const ext  = (path.extname(f.originalname || '') || '').toLowerCase();
       const base = String(f.originalname || `file${ext}`).replace(/[^\w.\-]+/g,'_').slice(-180);
@@ -505,17 +500,18 @@ async function uploadAttachments(req, res) {
       else continue;
 
       const rel   = toRel(to);
+      const url   = toApiUrl(rel);
       const mtype = mime.lookup(name) || null;
 
       const row = await PatrolAttachment.create({
-        patrol_id: rpt.id,            
+        patrol_id: rpt.id,
         file_name: name,
-        file_path: rel,
+        file_path: url,                 // ← simpan URL langsung
         mime_type: mtype,
         uploaded_by: req.user.id,
       });
 
-      created.push({ ...row.toJSON(), url: toApiUrl(rel) });
+      created.push({ ...row.toJSON(), url });
     }
 
     res.status(201).json({ ok: true, attachments: created });

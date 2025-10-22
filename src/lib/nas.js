@@ -1,26 +1,52 @@
+'use strict';
+
 const fs = require('fs');
 const path = require('path');
 
-const NAS_ROOT = process.env.NAS_ROOT || '/mnt/nas/mp-apps';
-const NAS_FALLBACK = process.env.NAS_FALLBACK || '/var/tmp/mpapps-upload';
-
 function activeRoot() {
-  try { fs.accessSync(NAS_ROOT, fs.constants.W_OK); return NAS_ROOT; }
-  catch { return NAS_FALLBACK; }
+  return process.env.NAS_ROOT || path.join(process.cwd(), 'uploads');
 }
-function ensureDir(dir) { fs.mkdirSync(dir, { recursive: true }); return dir; }
 
-function workorderDir(woId) { return path.join(activeRoot(), 'Workorder', String(woId)); }
-function patrolDir(id)      { return path.join(activeRoot(), 'Patrol', String(id)); }
+function ensureDir(p) {
+  fs.mkdirSync(p, { recursive: true });
+  return p;
+}
+
+function dateFolder(d = new Date()) {
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const yy = String(d.getFullYear());
+  return `${dd}-${mm}-${yy}`;
+}
+
+function workorderDirByDate(d = new Date()) {
+  return ensureDir(path.join(activeRoot(), 'Workorder', dateFolder(d)));
+}
+function patrolDirByDate(d = new Date()) {
+  return ensureDir(path.join(activeRoot(), 'Patrol', dateFolder(d)));
+}
+function draftDirByDate(d = new Date()) {
+  return ensureDir(path.join(activeRoot(), 'Drafts', dateFolder(d)));
+}
 
 function toRel(abs) {
-  const n = String(abs).replace(/\\/g,'/');
-  for (const base of [NAS_ROOT, NAS_FALLBACK]) {
-    const b = base.replace(/\\/g,'/');
-    if (n.startsWith(b)) return n.slice(b.length).replace(/^\/+/,'');
-  }
-  return n;
+  const root = activeRoot().replace(/\\/g, '/');
+  const n = String(abs || '').replace(/\\/g, '/');
+  return n.startsWith(root) ? n.slice(root.length + (root.endsWith('/') ? 0 : 1)) : n;
 }
-function toApiUrl(rel) { return `/api/files/${String(rel).replace(/^\/+/,'')}`; }
 
-module.exports = { activeRoot, ensureDir, workorderDir, patrolDir, toRel, toApiUrl, NAS_ROOT, NAS_FALLBACK };   
+function toApiUrl(relOrAbs) {
+  const rel = String(relOrAbs).replace(/\\/g, '/').replace(/^\/+/, '');
+  return `/api/files/${rel}`;
+}
+
+module.exports = {
+  activeRoot,
+  ensureDir,
+  dateFolder,
+  workorderDirByDate,
+  patrolDirByDate,
+  draftDirByDate,
+  toRel,
+  toApiUrl,
+};
